@@ -2,7 +2,7 @@ from PyQt5.QtCore import pyqtSignal
 from PyQt5.QtWidgets import (QAbstractSpinBox, QCheckBox, QComboBox, QFormLayout,
                              QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget)
 
-from ..params import AZIMUTH_SETS, LINE_FITS, SPECS, Params
+from ..params import AZIMUTH_SETS, CLUSTERINGS, LINE_FITS, SPECS, Params
 from .spinbox import DoubleSpinBox, SpinBox
 
 # parameters that change the tile preview (n_jobs and keep_intermediate only affect a full run)
@@ -39,13 +39,16 @@ class ParamPanel(QWidget):
             lab.setToolTip(tip)
             form.addRow(lab, ed)
             self._editors[name] = ed
+            if name == 'split_size':
+                self._add_clustering(form)
             if name == 'seg_len':
                 self._add_line_fit(form)
                 self._add_azimuths(form)
 
         self.keep = QCheckBox('Keep intermediate files')
-        self.keep.setToolTip('Keep the tile GeoTIFFs and per-tile CSVs in a folder next to the '
-                             'output shapefile.')
+        self.keep.setToolTip('Keep the intermediate files (edge points per tile and azimuth with '
+                             'global clustering; tile GeoTIFFs and per-tile CSVs with per-tile '
+                             'clustering) in a folder next to the output shapefile.')
         self.keep.toggled.connect(lambda _v: self._emit('keep_intermediate'))
 
         reset = QPushButton('Reset')
@@ -80,6 +83,21 @@ class ParamPanel(QWidget):
         lab.setToolTip(tip)
         form.addRow(lab, self.line_fit)
 
+    def _add_clustering(self, form):
+        self.clustering = QComboBox()
+        for key, text in CLUSTERINGS.items():
+            self.clustering.addItem(text, key)
+        tip = ('Global (default): tiles are used only for the hillshade and edge filter; the edge '
+               'points of all tiles are clustered and fitted together, so lineaments continue '
+               'across tile edges and the result does not depend on the tile size. '
+               'Per tile (v1.1): every tile is processed on its own and lineaments are cut at '
+               'tile edges. The tile preview always shows a single tile.')
+        self.clustering.setToolTip(tip)
+        self.clustering.currentIndexChanged.connect(lambda _i: self._emit('clustering'))
+        lab = QLabel('Clustering')
+        lab.setToolTip(tip)
+        form.addRow(lab, self.clustering)
+
     def _add_azimuths(self, form):
         self.azimuths = QComboBox()
         for n, (_, text) in AZIMUTH_SETS.items():
@@ -102,6 +120,7 @@ class ParamPanel(QWidget):
         d = {n: ed.value() for n, ed in self._editors.items()}
         d['line_fit'] = self.line_fit.currentData()
         d['azimuths'] = self.azimuths.currentData()
+        d['clustering'] = self.clustering.currentData()
         d['keep_intermediate'] = self.keep.isChecked()
         return Params.from_dict(d)
 
@@ -112,6 +131,7 @@ class ParamPanel(QWidget):
                 ed.setValue(getattr(p, n))
             self.line_fit.setCurrentIndex(self.line_fit.findData(p.line_fit))
             self.azimuths.setCurrentIndex(self.azimuths.findData(p.azimuths))
+            self.clustering.setCurrentIndex(self.clustering.findData(p.clustering))
             self.keep.setChecked(p.keep_intermediate)
         finally:
             self._quiet = False
@@ -119,5 +139,6 @@ class ParamPanel(QWidget):
             self.changed.emit('*')
 
     def set_locked(self, locked):
-        for w in list(self._editors.values()) + [self.line_fit, self.azimuths, self.keep]:
+        for w in list(self._editors.values()) + [self.line_fit, self.azimuths, self.clustering,
+                                               self.keep]:
             w.setEnabled(not locked)

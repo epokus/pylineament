@@ -797,13 +797,382 @@ def dem_to_line(path,
         return dem, extent, lines, im_prewitt, im_prewitt_clip, container
 
 
-def dem_to_shp(im_path, 
-                tempfolder='temp', 
-                eps=1.2, 
-                thresh=40, 
-                min_dist=10, 
-                seg_len=10, 
-                split_size=500, 
+# ----------------------------------------------------------------------------------------------
+# Global clustering (clustering='global')
+#
+# Tiles are used only for the raster steps (hillshade, Prewitt filter, threshold). The edge points
+# of all tiles are collected in one coordinate frame, and DBSCAN clustering, line fitting and line
+# reduction run once on the whole DEM, so lineaments are not cut at tile edges.
+#
+# Point frame: the frame dem_to_line uses for an unsplit DEM. X = column * downscale,
+# Y = row counted from the SOUTH edge * downscale (dem_to_line works on the north-south flipped
+# array written by image_splitting). Distances are therefore in downscaled pixels, as eps,
+# min_dist and seg_len expect.
+# ----------------------------------------------------------------------------------------------
+
+LINE_COLUMNS = ['quad', 'group', 'min_x', 'max_x', 'min_y', 'max_y', 'L', 'deg', 'length', 'crs']
+
+
+def tile_grid(shape, split_size):
+    """Tile boundaries [[c0, c1, r0, r1], ...] in full-resolution pixels, same tiles and order as
+    image_splitting / read_raster."""
+    sz = split_size
+    if shape[0] <= sz:
+        v_split = np.array([[0, shape[0]]])
+    else:
+        v_split = np.c_[np.arange(0, shape[0]-sz, sz), np.arange(0, shape[0]-sz, sz)+sz]
+        v_split = np.vstack([v_split, [v_split[-1, -1], shape[0]]])
+    if shape[1] <= sz:
+        h_split = np.array([[0, shape[1]]])
+    else:
+        h_split = np.c_[np.arange(0, shape[1]-sz, sz), np.arange(0, shape[1]-sz, sz)+sz]
+        h_split = np.vstack([h_split, [h_split[-1, -1], shape[1]]])
+    xx, yy = np.meshgrid(np.arange(len(v_split)), np.arange(len(h_split)))
+    xx, yy = xx.flatten(), yy.flatten()
+    return np.c_[h_split[yy], v_split[xx]].astype(int)
+
+
+def resize_dem(dem, factor=1):
+    """
+    Resample a DEM by ``factor`` (anti-aliased), keeping elevations in their units.
+
+    Unlike raster_resize, the DEM is always resampled, and elevations are not stretched back to
+    the input minimum and maximum. raster_resize returns the input unchanged whenever the
+    resampled minimum or maximum equals that of the input (e.g. a tile with sea at 0 m), and its
+    stretch differs from tile to tile.
+    """
+    if factor == 1:
+        return dem
+    from skimage.transform import rescale
+    return rescale(dem, factor, anti_aliasing=True, preserve_range=True)
+
+
+def downscaled_shape(shape, downscale):
+    """Shape of the whole DEM after resampling by ``downscale`` (as skimage.transform.rescale)."""
+    if downscale == 1:
+        return tuple(int(v) for v in shape)
+    return tuple(int(v) for v in np.maximum(np.round(np.asarray(shape) * downscale), 1))
+
+
+def _ds_range(a, b, ratio, n):
+    """Indices i of the downscaled grid whose source centre (i + 0.5) * ratio - 0.5 lies in
+    [a, b) of the full-resolution grid."""
+    i0 = int(np.ceil((a + 0.5) / ratio - 0.5))
+    i1 = int(np.ceil((b + 0.5) / ratio - 0.5))
+    return min(max(i0, 0), n), min(max(i1, 0), n)
+
+
+def extract_tile_points(im_path, tile, downscale=1, z_multip=1, azimuths=DEFAULT_AZIMUTHS,
+                        margin=3):
+    """
+    Edge points of one tile in the global point frame (first stage of global clustering).
+
+    The whole DEM is treated as one grid resampled by ``downscale`` (anti-aliasing Gaussian and
+    bilinear sampling, as skimage.transform.rescale). The tile computes the part of that grid
+    whose pixels fall inside it, plus ``margin`` pixels on every side, from a window of the DEM
+    large enough for the filters; then hillshade (altitude 0), Prewitt filter and threshold
+    (> 100) as in dem_to_line, and only points inside the tile are kept. The resampled DEM, and
+    therefore the points, are the same whatever the tile size.
+
+    Parameters
+    ----------
+    im_path : str
+        Path to the DEM.
+    tile : sequence of int
+        (c0, c1, r0, r1): tile columns and rows in full-resolution pixels (see tile_grid).
+    downscale, z_multip, azimuths
+        As in dem_to_line.
+    margin : int, optional
+        Overlap in resampled pixels used for the hillshade gradient and Prewitt filter.
+
+    Returns
+    -------
+    points : list of numpy.ndarray
+        One float32 array per azimuth with columns X (column), Y (row counted from the south
+        edge), both in pixels of the resampled DEM, and elevation.
+    """
+    from skimage.filters import prewitt
+    from rasterio.windows import Window
+    from scipy import ndimage as ndi
+
+    c0, c1, r0, r1 = (int(v) for v in tile)
+    with rasterio.open(im_path) as ds:
+        H, W = ds.height, ds.width
+        Hd, Wd = downscaled_shape((H, W), downscale)
+        ry, rx = H / Hd, W / Wd
+        # rows are counted from the south edge (dem_to_line works on the flipped array)
+        i0, i1 = _ds_range(H - r1, H - r0, ry, Hd)
+        j0, j1 = _ds_range(c0, c1, rx, Wd)
+        if i0 >= i1 or j0 >= j1:
+            return [np.zeros((0, 3), np.float32) for _ in azimuths]
+        e0, e1 = max(i0 - margin, 0), min(i1 + margin, Hd)
+        f0, f1 = max(j0 - margin, 0), min(j1 + margin, Wd)
+        sy = (np.arange(e0, e1) + 0.5) * ry - 0.5           # source rows (from the south)
+        sx = (np.arange(f0, f1) + 0.5) * rx - 0.5           # source columns
+        if downscale == 1:
+            pad = 0
+            sigma = (0.0, 0.0)
+        else:
+            sigma = (max(0.0, (ry - 1) / 2), max(0.0, (rx - 1) / 2))
+            pad = int(np.ceil(4 * max(sigma))) + 2
+        s0 = max(int(np.floor(sy[0])) - pad, 0)
+        s1 = min(int(np.ceil(sy[-1])) + 1 + pad, H)
+        t0 = max(int(np.floor(sx[0])) - pad, 0)
+        t1 = min(int(np.ceil(sx[-1])) + 1 + pad, W)
+        Z = ds.read(1, window=Window.from_slices((H - s1, H - s0), (t0, t1))).astype('float')[::-1]
+
+    if downscale == 1:
+        dem = Z[e0 - s0:e1 - s0, f0 - t0:f1 - t0]
+    else:
+        # a window edge that is not an edge of the DEM lies beyond the filter reach (pad), so
+        # the mirrored values used there never reach the sampled points
+        if max(sigma) > 0:
+            Z = ndi.gaussian_filter(Z, sigma, mode='mirror')
+        yy, xx = np.meshgrid(sy - s0, sx - t0, indexing='ij')
+        dem = ndi.map_coordinates(Z, [yy, xx], order=1, mode='mirror')
+
+    out = []
+    for deg in azimuths:
+        im = prewitt(hillshade(dem, deg, 0, z_multip))
+        yy, xx = np.where(im > 100)
+        gi, gj = e0 + yy, f0 + xx
+        keep = (gi >= i0) & (gi < i1) & (gj >= j0) & (gj < j1)
+        out.append(np.c_[gj[keep], gi[keep], dem[yy[keep], xx[keep]]].astype(np.float32))
+    return out
+
+
+def cluster_points(points, quad, eps=1.2, thresh=40):
+    """
+    DBSCAN clustering of the edge points of one azimuth, as in extract_lineament_points:
+    noise and points at elevation <= 10 are removed, and clusters with ``thresh`` points or
+    fewer are discarded.
+
+    Returns a DataFrame with columns X, Y, GROUP, elev, quad.
+    """
+    from sklearn.cluster import DBSCAN
+
+    cols = ['X', 'Y', 'GROUP', 'elev', 'quad']
+    if len(points) < 3:
+        return pd.DataFrame(columns=cols)
+    # row-major order (Y, then X), the order of an unsplit DEM, so that DBSCAN (border points)
+    # and the later line reduction do not depend on how the points were split into tiles
+    points = points[np.lexsort((points[:, 0], points[:, 1]))]
+    pred = DBSCAN(eps=eps, min_samples=3, leaf_size=50).fit_predict(points[:, :2])
+    keep = (pred != -1) & (points[:, 2] > 10)
+    df = pd.DataFrame({'X': points[keep, 0].astype(float), 'Y': points[keep, 1].astype(float),
+                       'GROUP': pred[keep], 'elev': points[keep, 2].astype(float)})
+    counts = df['GROUP'].value_counts()
+    df = df[df['GROUP'].isin(counts.index[counts > thresh])].reset_index(drop=True)
+    df['quad'] = int(quad)
+    return df[cols]
+
+
+def fit_lines(points, line_fit='ols'):
+    """
+    Fit one straight line to every (GROUP, quad) cluster. Same result as convert_points_to_line,
+    computed for all clusters at once (convert_points_to_line loops over clusters, which is too
+    slow for a whole DEM).
+    """
+    if line_fit == 'pca':
+        line_fit = 'tls'
+    if line_fit not in ('ols', 'tls'):
+        raise ValueError(f"line_fit must be 'ols' or 'tls', got {line_fit!r}")
+    cols = ['quad', 'group', 'deg', 'min_x', 'max_x', 'min_y', 'max_y']
+    if len(points) == 0:
+        return pd.DataFrame(columns=cols)
+
+    df = points[['X', 'Y', 'GROUP', 'quad']].copy()
+    df['GROUP'] = df['GROUP'].astype(int)
+    df['quad'] = df['quad'].astype(int)
+    keys = ['quad', 'GROUP']
+    g = df.groupby(keys, sort=True)
+    mx, my = g['X'].transform('mean'), g['Y'].transform('mean')
+    df['dx'], df['dy'] = df['X'] - mx, df['Y'] - my
+    df['dxx'], df['dyy'], df['dxy'] = df['dx'] ** 2, df['dy'] ** 2, df['dx'] * df['dy']
+    s = df.groupby(keys, sort=True)[['X', 'Y', 'dxx', 'dyy', 'dxy']].agg(
+        {'X': 'mean', 'Y': 'mean', 'dxx': 'sum', 'dyy': 'sum', 'dxy': 'sum'})
+
+    if line_fit == 'ols':
+        # LinearRegression of Y on X; a constant X gives slope 0, as in scikit-learn
+        m = np.where(s['dxx'] > 0, s['dxy'] / s['dxx'].where(s['dxx'] > 0, 1), 0.0)
+        c = s['Y'].values - m * s['X'].values
+        q = df.groupby(keys, sort=True)['X'].quantile([0.05, 0.95]).unstack()
+        x0, x1 = q[0.05].values, q[0.95].values
+        y0, y1 = m * x0 + c, m * x1 + c
+        deg = np.degrees(np.arctan(m))
+    else:
+        # principal axis of each cluster
+        theta = 0.5 * np.arctan2(2 * s['dxy'].values, s['dxx'].values - s['dyy'].values)
+        ux, uy = np.cos(theta), np.sin(theta)
+        gi = df.groupby(keys, sort=True).ngroup().values
+        df['t'] = df['dx'].values * ux[gi] + df['dy'].values * uy[gi]
+        q = df.groupby(keys, sort=True)['t'].quantile([0.05, 0.95]).unstack()
+        t0, t1 = q[0.05].values, q[0.95].values
+        xa, ya = s['X'].values + t0 * ux, s['Y'].values + t0 * uy
+        xb, yb = s['X'].values + t1 * ux, s['Y'].values + t1 * uy
+        swap = xa > xb
+        x0, y0 = np.where(swap, xb, xa), np.where(swap, yb, ya)
+        x1, y1 = np.where(swap, xa, xb), np.where(swap, ya, yb)
+        deg = np.degrees(np.arctan2(uy, ux))
+
+    idx = s.index.to_frame(index=False)
+    return pd.DataFrame({'quad': idx['quad'].values, 'group': idx['GROUP'].values, 'deg': deg,
+                         'min_x': x0, 'max_x': x1, 'min_y': y0, 'max_y': y1})[cols]
+
+
+def reduce_lines_px(lines, min_dist=10, seg_len=10):
+    """
+    The line reduction of reduce_lines (split every line into segments of seg_len, drop segments
+    with a closer neighbour, rebuild each line from the segments that remain), computed for all
+    lines at once. Returns quad, group, min_x, max_x, min_y, max_y, L, deg in the point frame.
+    """
+    from sklearn.neighbors import KDTree
+
+    cols = ['quad', 'group', 'min_x', 'max_x', 'min_y', 'max_y', 'L', 'deg']
+    if len(lines) == 0:
+        return pd.DataFrame(columns=cols)
+
+    xmin, xmax = lines['min_x'].values.astype(float), lines['max_x'].values.astype(float)
+    ymin, ymax = lines['min_y'].values.astype(float), lines['max_y'].values.astype(float)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        d = np.sqrt((xmax - xmin) ** 2 + (ymax - ymin) ** 2)
+        m = (ymax - ymin) / (xmax - xmin)
+        c = ymax - m * xmax
+        step = (xmax - xmin) / d * seg_len
+    ok = (xmax != xmin) & (ymin != ymax)
+
+    parts = []
+    for i in np.flatnonzero(ok):
+        xs = np.arange(xmin[i], xmax[i] + step[i], step[i])
+        if len(xs) < 2:
+            continue
+        ys = m[i] * xs + c[i]
+        parts.append(np.c_[xs[:-1], xs[1:], ys[:-1], ys[1:], np.full(len(xs) - 1, i)])
+    if not parts:
+        return pd.DataFrame(columns=cols)
+    seg = np.concatenate(parts)
+
+    if len(seg) > 10:
+        tree = KDTree(seg[:, :4])
+        dist, idxs = tree.query(seg[:, :4], k=10, return_distance=True)
+        idxs = np.where(dist > min_dist, dist.shape[0] + 1, idxs)
+        keep = np.unique(np.sort(idxs, axis=1)[:, 0])
+        keep = keep[keep < len(seg)]
+        seg = seg[keep]
+
+    line = seg[:, 4].astype(int)
+    order = np.lexsort((seg[:, 0], line))
+    seg, line = seg[order], line[order]
+    first = np.r_[True, line[1:] != line[:-1]]
+    last = np.r_[line[1:] != line[:-1], True]
+    a, b = seg[first], seg[last]
+    li = line[first]
+    x0, x1, y0, y1 = a[:, 0], b[:, 1], a[:, 2], b[:, 3]
+    with np.errstate(divide='ignore', invalid='ignore'):
+        deg = -np.degrees(np.arctan((y1 - y0) / (x1 - x0))) + 90
+    return pd.DataFrame({'quad': lines['quad'].values[li], 'group': lines['group'].values[li],
+                         'min_x': x0, 'max_x': x1, 'min_y': y0, 'max_y': y1,
+                         'L': np.sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2), 'deg': deg})[cols]
+
+
+def raster_frame(im_path):
+    """Georeferencing used to map the point frame to map coordinates, identical to the extent
+    dem_to_line gets for a tile written by image_splitting. Returns (x0, y0, resX, resY, crs)."""
+    with rasterio.open(im_path) as ds:
+        left, bottom, right, top = list(ds.bounds)
+        if (left == 0.0) and (top == 0.0):
+            bottom = -bottom
+        resX = (right - left) / ds.width
+        resY = (top - bottom) / ds.height
+        try:
+            crs = ds.crs.to_epsg()
+        except Exception:
+            crs = None
+    # tile transform of image_splitting: translation(l - resX/2, b - resY/2), rows from the south
+    return left - resX / 2, bottom - resY / 2, resX, resY, crs
+
+
+def lines_to_map(lines, im_path, downscale=1):
+    """Convert lines from the point frame to map coordinates (columns of LINE_COLUMNS), with the
+    mapping dem_to_line uses for an unsplit DEM (pixel x -> x / width * extent width)."""
+    x0, y0, resX, resY, crs = raster_frame(im_path)
+    with rasterio.open(im_path) as ds:
+        H, W = ds.height, ds.width
+    Hd, Wd = downscaled_shape((H, W), downscale)
+    out = lines.copy()
+    for a in ('min_x', 'max_x'):
+        out[a] = x0 + lines[a].astype(float) * (W / Wd) * resX
+    for a in ('min_y', 'max_y'):
+        out[a] = y0 + lines[a].astype(float) * (H / Hd) * resY
+    out['length'] = np.sqrt((out['max_x'] - out['min_x']) ** 2 + (out['max_y'] - out['min_y']) ** 2)
+    out['crs'] = crs
+    return out[LINE_COLUMNS].reset_index(drop=True)
+
+
+def points_to_lines(points, quad, eps=1.2, thresh=40, line_fit='ols'):
+    """cluster_points followed by fit_lines for the points of one azimuth."""
+    return fit_lines(cluster_points(points, quad, eps=eps, thresh=thresh), line_fit=line_fit)
+
+
+def write_lines_shp(lines, shppath, crs=None):
+    """Write lines (LINE_COLUMNS) as a shapefile with the schema of merge_lines_csv_to_shp.
+    ``crs`` is an EPSG code, a WKT string or None (EPSG:4326)."""
+    schema = {'geometry': 'LineString',
+              'properties': [('quad', 'int'), ('group', 'int'), ('deg', 'float'),
+                             ('min_x', 'float'), ('max_x', 'float'), ('min_y', 'float'),
+                             ('max_y', 'float'), ('length', 'float')]}
+    if crs is None or (isinstance(crs, float) and np.isnan(crs)):
+        kw = {'crs': 'EPSG:4326'}
+    elif isinstance(crs, str) and not crs.isdigit():
+        kw = {'crs_wkt': crs}
+    else:
+        kw = {'crs': f'EPSG:{int(crs)}'}
+    with fiona.open(shppath, mode='w', driver='ESRI Shapefile', schema=schema, **kw) as shp:
+        for r in lines.itertuples(index=False):
+            shp.write({'geometry': {'type': 'LineString',
+                                    'coordinates': [(r.min_x, r.min_y), (r.max_x, r.max_y)]},
+                       'properties': {'quad': int(r.quad), 'group': int(r.group),
+                                      'deg': float(r.deg), 'min_x': float(r.min_x),
+                                      'max_x': float(r.max_x), 'min_y': float(r.min_y),
+                                      'max_y': float(r.max_y), 'length': float(r.length)}})
+
+
+def dem_to_lines_global(im_path, eps=1.2, thresh=40, min_dist=10, seg_len=10, split_size=500,
+                        z_multip=1, downscale=1, n_jobs=-1, line_fit='ols',
+                        azimuths=DEFAULT_AZIMUTHS):
+    """
+    Lineament extraction with global clustering: edge points are extracted per tile in parallel,
+    then clustered, fitted and reduced on the whole DEM (in parallel over azimuths), so the
+    result does not depend on the tile size. Returns a DataFrame with LINE_COLUMNS.
+    """
+    from joblib import Parallel, delayed
+
+    im_path = os.path.normpath(im_path)
+    with rasterio.open(im_path) as ds:
+        shape = (ds.height, ds.width)
+    tiles = tile_grid(shape, split_size)
+    azimuths = tuple(azimuths)
+
+    per_tile = Parallel(n_jobs=n_jobs)(
+        delayed(extract_tile_points)(im_path, t, downscale, z_multip, azimuths) for t in tiles)
+    points = [np.concatenate([p[q] for p in per_tile]) for q in range(len(azimuths))]
+    del per_tile
+
+    n_az = len(azimuths) if n_jobs == -1 else max(1, min(n_jobs, len(azimuths)))
+    raw = Parallel(n_jobs=n_az)(
+        delayed(points_to_lines)(points[q], q, eps, thresh, line_fit) for q in range(len(azimuths)))
+    raw = pd.concat(raw, ignore_index=True)
+    lines = reduce_lines_px(raw, min_dist=min_dist, seg_len=seg_len)
+    return lines_to_map(lines, im_path, downscale)
+
+
+def dem_to_shp(im_path,
+                tempfolder='temp',
+                eps=1.2,
+                thresh=40,
+                min_dist=10,
+                seg_len=10,
+                split_size=500,
                 z_multip=1,
                 downscale = 1,
                 shp_name = None,
@@ -812,9 +1181,10 @@ def dem_to_shp(im_path,
                 keep_intermediate_file = False,
                 n_jobs = -1,
                 line_fit = 'ols',
-                azimuths = DEFAULT_AZIMUTHS):
+                azimuths = DEFAULT_AZIMUTHS,
+                clustering = 'global'):
     """
-    Extract lineaments from a (large) DEM and export results as a shapefile. 
+    Extract lineaments from a (large) DEM and export results as a shapefile.
     This will involve image splitting, and the use of parallel computing to achieve calculation efficiency.
 
     Parameters
@@ -849,14 +1219,35 @@ def dem_to_shp(im_path,
         Line-fitting method (default 'ols'); see convert_points_to_line.
     azimuths : sequence of float, optional
         Hillshade azimuths (default 0-150 step 30); see extract_lineament_points.
+    clustering : {'global', 'tile'}, optional
+        'global' (default): tiles are used only for the raster steps; edge points of all tiles
+        are clustered and fitted together, so lineaments continue across tile edges and the
+        result does not depend on split_size (see dem_to_lines_global).
+        'tile' (behaviour up to v1.1): every tile is processed completely on its own
+        (dem_to_line), so lineaments are cut at tile edges.
 
     Returns
     -------
     lines : dataFrame
         Extracted lineament shapefile.
     """
-    
+
     im_path = os.path.normpath(im_path)
+
+    if clustering == 'global':
+        df = dem_to_lines_global(im_path, eps=eps, thresh=thresh, min_dist=min_dist,
+                                 seg_len=seg_len, split_size=split_size, z_multip=z_multip,
+                                 downscale=downscale, n_jobs=n_jobs, line_fit=line_fit,
+                                 azimuths=azimuths)
+        if save_to_file:
+            if shp_name is None:
+                shp_name = os.path.splitext(os.path.basename(im_path))[0]
+            with rasterio.open(im_path) as ds:
+                crs = ds.crs.to_wkt() if ds.crs else None
+            write_lines_shp(df, shp_name, crs)
+        return df
+    if clustering != 'tile':
+        raise ValueError(f"clustering must be 'global' or 'tile', got {clustering!r}")
 
     if os.path.isdir(tempfolder):
         'delete content' 

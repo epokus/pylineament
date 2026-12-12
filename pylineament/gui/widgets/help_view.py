@@ -1,6 +1,6 @@
 from PyQt5.QtWidgets import QTextBrowser
 
-from ..params import AZIMUTH_SETS, LINE_FITS, SPECS, Params
+from ..params import AZIMUTH_SETS, CLUSTERINGS, LINE_FITS, SPECS, Params
 
 _CSS = """
 <style>
@@ -24,6 +24,11 @@ def _param_table():
     fits = '; '.join(f'<code>{k}</code>: {v}' for k, v in LINE_FITS.items())
     rows.append(f'<tr><td><b>Line fit</b><br><code>line_fit</code></td><td>{d.line_fit}</td>'
                 f'<td>ols, tls</td><td>{fits}</td></tr>')
+    cl = '; '.join(f'<code>{k}</code>: {v}' for k, v in CLUSTERINGS.items())
+    rows.append(f'<tr><td><b>Clustering</b><br><code>clustering</code></td><td>{d.clustering}</td>'
+                f'<td>global, tile</td><td>{cl}. With <code>global</code>, tiles are used only for '
+                'the hillshade and edge filter; edge points of all tiles are clustered together, '
+                'so the result does not depend on the tile size.</td></tr>')
     sets = '; '.join(f'<b>{n}</b>: {label}' for n, (_, label) in AZIMUTH_SETS.items())
     rows.append(f'<tr><td><b>Azimuths</b><br><code>azimuths</code></td><td>{d.azimuths}</td>'
                 f'<td>6, 12</td><td>Hillshade illumination directions ({sets}). With the light at '

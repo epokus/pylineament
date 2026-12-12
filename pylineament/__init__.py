@@ -13,6 +13,15 @@ from .pylineament import (
     dem_to_shp_small,
     DEFAULT_AZIMUTHS,
     LEGACY_AZIMUTHS,
+    tile_grid,
+    extract_tile_points,
+    cluster_points,
+    fit_lines,
+    reduce_lines_px,
+    lines_to_map,
+    points_to_lines,
+    write_lines_shp,
+    dem_to_lines_global,
 )
 
 __all__ = [
@@ -30,4 +39,13 @@ __all__ = [
     "dem_to_shp_small",
     "DEFAULT_AZIMUTHS",
     "LEGACY_AZIMUTHS",
+    "tile_grid",
+    "extract_tile_points",
+    "cluster_points",
+    "fit_lines",
+    "reduce_lines_px",
+    "lines_to_map",
+    "points_to_lines",
+    "write_lines_shp",
+    "dem_to_lines_global",
 ]

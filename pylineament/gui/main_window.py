@@ -149,7 +149,7 @@ class MainWindow(QMainWindow):
         self.status_label.setMinimumWidth(320)
         self.progress = QProgressBar()
         self.progress.setMaximumWidth(220)
-        self.progress.setFormat('%v / %m tiles')
+        self.progress.setFormat('%v / %m steps')
         self.progress.setVisible(False)
         self.eta_label = QLabel('')
         sb = self.statusBar()

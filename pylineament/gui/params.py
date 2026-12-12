@@ -12,8 +12,10 @@ def default_n_jobs():
 # name -> (label, min, max, step, decimals, tooltip); decimals None means integer
 SPECS = {
     'split_size': ('Tile size (px)', 100, 5000, 50, None,
-                   'Side length of the square tiles the DEM is split into. Tiles do not overlap, '
-                   'so lineaments are cut at tile edges.'),
+                   'Side length of the square tiles the DEM is split into for the raster steps. '
+                   'With global clustering lineaments continue across tile edges and the result '
+                   'does not depend on the tile size; with per-tile clustering they are cut at '
+                   'tile edges.'),
     'downscale':  ('Resample factor', 0.1, 4.0, 0.1, 4,
                    'Passed to raster_resize(factor=...). 1 = native resolution, '
                    '0.5 = half resolution (about 4x faster), 2 = upsampled.'),
@@ -47,6 +49,12 @@ def azimuth_list(n):
     return list(AZIMUTH_SETS[int(n)][0])
 
 
+CLUSTERINGS = {
+    'global': 'Global – lines continue across tiles',
+    'tile': 'Per tile – lines cut at tile edges (v1.1)',
+}
+
+
 LINE_FITS = {
     'ols': 'OLS – ordinary least squares (v1.0.1)',
     'tls': 'TLS – total least squares (orientation-unbiased)',
@@ -64,6 +72,7 @@ class Params:
     seg_len: int = 10
     line_fit: str = 'ols'
     azimuths: int = 6
+    clustering: str = 'global'
     n_jobs: int = 0  # 0 means default_n_jobs()
     keep_intermediate: bool = False
 
@@ -81,6 +90,8 @@ class Params:
                 raise ValueError(f'{label} must be between {lo} and {hi}, got {v}')
         if self.line_fit not in LINE_FITS:
             raise ValueError(f'line_fit must be one of {list(LINE_FITS)}, got {self.line_fit!r}')
+        if self.clustering not in CLUSTERINGS:
+            raise ValueError(f'clustering must be one of {list(CLUSTERINGS)}, got {self.clustering!r}')
         if self.azimuths not in AZIMUTH_SETS:
             raise ValueError(f'azimuths must be one of {list(AZIMUTH_SETS)}, got {self.azimuths!r}')
         return self
@@ -132,6 +143,7 @@ class Params:
         args.append(f'split_size={self.split_size}')
         for k, v in self.tile_kwargs().items():
             args.append(f'{k}={v!r}')
+        args.append(f'clustering={self.clustering!r}')
         args.append(f'n_jobs={self.n_jobs}')
         body = ',\n                     '.join(args)
         return f'import pylineament as ln\nlines = ln.dem_to_shp({body})\n'

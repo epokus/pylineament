@@ -24,6 +24,7 @@ from pylineament.gui.params import azimuth_list
 from pylineament.pylineament import (
     read_raster, raster_resize, extract_lineament_points, convert_points_to_line,
     reduce_lines, image_splitting, dem_to_line, merge_lines_csv_to_shp,
+    tile_grid, extract_tile_points, points_to_lines, reduce_lines_px, lines_to_map,
 )
 
 LINE_COLUMNS = ['quad', 'group', 'min_x', 'max_x', 'min_y', 'max_y', 'L', 'deg', 'length', 'crs']
@@ -159,6 +160,88 @@ def run_tile(args):
                     error=traceback.format_exc())
 
 
+def run_tile_points(args):
+    """Worker (global clustering): edge points of one tile, saved as one .npy file per azimuth.
+    Never raises."""
+    src, n, tile, workdir, params = args
+    t0 = time.perf_counter()
+    name = f'{n:04d}'
+    try:
+        pts = extract_tile_points(src, tile, params['downscale'], params['z_multip'],
+                                  azimuth_list(params.get('azimuths', 6)))
+        for q, p in enumerate(pts):
+            np.save(os.path.join(workdir, f'points_az{q:02d}_tile{n:05d}.npy'), p)
+        return dict(tile=name, ok=True, n_lines=0, n_points=int(sum(len(p) for p in pts)),
+                    seconds=time.perf_counter() - t0, error='')
+    except Exception:
+        return dict(tile=name, ok=False, n_lines=0, n_points=0,
+                    seconds=time.perf_counter() - t0, error=traceback.format_exc())
+
+
+def run_azimuth_lines(args):
+    """Worker (global clustering): cluster and fit the points of one azimuth from all tiles.
+    Tiles are read in tile order, so the result does not depend on worker scheduling."""
+    workdir, q, params = args
+    files = sorted(glob.glob(os.path.join(workdir, f'points_az{q:02d}_tile*.npy')))
+    pts = np.concatenate([np.load(f) for f in files]) if files else np.zeros((0, 3), np.float32)
+    return points_to_lines(pts, q, eps=params['eps'], thresh=params['thresh'],
+                           line_fit=params['line_fit'])
+
+
+def _imap_cancellable(pool, func, items, cancel, on_result):
+    it = pool.imap_unordered(func, items)
+    out = []
+    while len(out) < len(items):
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
+        try:
+            r = it.next(timeout=0.2)
+        except multiprocessing.TimeoutError:
+            continue
+        out.append(r)
+        on_result(r)
+    return out
+
+
+def _run_global(src, params, workdir, pool, progress, cancel, log):
+    """Global clustering: tiles -> points (parallel), azimuths -> lines (parallel), reduce."""
+    with rasterio.open(src) as ds:
+        shape = (ds.height, ds.width)
+    tiles = tile_grid(shape, params['split_size'])
+    n_az = len(azimuth_list(params.get('azimuths', 6)))
+    total = len(tiles) + n_az
+    log(f'{len(tiles)} tiles; extracting edge points with {params["n_jobs"]} worker process(es) ...')
+    if progress:
+        progress(0, total, None)
+    done = [0]
+
+    def step(r):
+        done[0] += 1
+        if progress:
+            progress(done[0], total, r)
+
+    results = _imap_cancellable(pool, run_tile_points,
+                                [(src, n, tuple(t), workdir, params) for n, t in enumerate(tiles)],
+                                cancel, step)
+    results.sort(key=lambda r: r['tile'])
+    log(f'Clustering {sum(r["n_points"] for r in results):,} edge points of {n_az} azimuths '
+        'over the whole DEM ...')
+    raw = _imap_cancellable(pool, run_azimuth_lines, [(workdir, q, params) for q in range(n_az)],
+                            cancel, lambda r: step(None))
+    if cancel is not None and cancel.is_set():
+        raise Cancelled()
+    log('Reducing lines ...')
+    raw = [r for r in raw if len(r)]
+    raw = pd.concat(raw, ignore_index=True) if raw else pd.DataFrame(
+        columns=['quad', 'group', 'deg', 'min_x', 'max_x', 'min_y', 'max_y'])
+    raw = raw.sort_values(['quad', 'group'], kind='mergesort').reset_index(drop=True)
+    lines = reduce_lines_px(raw, min_dist=params['min_dist'], seg_len=params['seg_len'])
+    lines = lines_to_map(lines, src, params['downscale'])
+    for r in results:
+        r['n_lines'] = 0
+    return lines, results
+
+
 def merge_results(tmpdir):
     """merge_lines_csv_to_shp without writing; empty DataFrame if no tile produced lines."""
     if not glob.glob(f'{tmpdir}/*.csv'):
@@ -208,6 +291,22 @@ def run_extraction(src, params, out_path=None, crs_wkt=None, keep_dir=None,
         workdir = tempfile.mkdtemp(prefix='pylineament_')
     pool = None
     try:
+        if params.get('clustering', 'global') == 'global':
+            with rasterio.open(src) as ds:
+                n_tiles = len(tile_grid((ds.height, ds.width), params['split_size']))
+            n_jobs = max(1, min(params['n_jobs'], n_tiles))
+            pool = multiprocessing.get_context('spawn').Pool(n_jobs)
+            lines, results = _run_global(os.path.normpath(src), params, workdir, pool,
+                                         progress, cancel, log)
+            pool.close()
+            pool.join()
+            pool = None
+            if out_path:
+                write_shapefile(lines, out_path, crs_wkt)
+                log(f'Wrote {len(lines)} lineaments to {out_path}')
+            return dict(lines=lines, tiles=results, seconds=time.perf_counter() - t0,
+                        workdir=workdir if keep_dir else None)
+
         log(f'Splitting into tiles of {params["split_size"]} px ...')
         image_splitting(im_path=os.path.normpath(src), split_size=params['split_size'],
                         tempfolder=workdir)

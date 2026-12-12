@@ -22,7 +22,7 @@ def test_param_defaults_match_library():
     sig = inspect.signature(ln.dem_to_shp).parameters
     p = Params()
     for name in ['eps', 'thresh', 'min_dist', 'seg_len', 'split_size', 'z_multip',
-                 'downscale', 'line_fit']:
+                 'downscale', 'line_fit', 'clustering']:
         assert getattr(p, name) == sig[name].default, name
     assert p.tile_kwargs()['azimuths'] == list(sig['azimuths'].default) == [0, 30, 60, 90, 120, 150]
 
@@ -150,16 +150,19 @@ def test_cancel_cleans_up(dem_path, tmp_path, monkeypatch):
     assert glob.glob(str(tmp_path / 'pylineament_*')) == []
 
 
-def test_keep_intermediate(small_dem_path, tmp_path):
+@pytest.mark.parametrize('clustering, pattern', [('global', '/points_az*.npy'), ('tile', '/*.tiff')])
+def test_keep_intermediate(small_dem_path, tmp_path, clustering, pattern):
     keep = str(tmp_path / 'inter')
-    res = pipeline.run_extraction(small_dem_path, Params(n_jobs=1).to_dict(), keep_dir=keep)
-    assert res['workdir'] == keep and glob.glob(keep + '/*.tiff')
+    p = Params(n_jobs=1, clustering=clustering).to_dict()
+    res = pipeline.run_extraction(small_dem_path, p, keep_dir=keep)
+    assert res['workdir'] == keep and glob.glob(keep + pattern)
     with pytest.raises(FileExistsError):
-        pipeline.run_extraction(small_dem_path, Params(n_jobs=1).to_dict(), keep_dir=keep)
+        pipeline.run_extraction(small_dem_path, p, keep_dir=keep)
 
 
 def test_failing_tile_is_reported(small_dem_path, monkeypatch):
-    res = pipeline.run_extraction(small_dem_path, Params(n_jobs=1, split_size=200).to_dict()
+    res = pipeline.run_extraction(small_dem_path,
+                                  Params(n_jobs=1, split_size=200, clustering='tile').to_dict()
                                   | {'thresh': 'not-a-number'})
     failed = [t for t in res['tiles'] if not t['ok']]
     assert failed and 'Traceback' in failed[0]['error']
@@ -178,8 +181,9 @@ def test_line_stats():
 
 def test_six_azimuths_default_and_v101_reproduction(dem_path, tmp_path):
     """6 azimuths (default) vs the 12 of v1.0.1 on the whole example DEM."""
-    t6 = pipeline.run_extraction(dem_path, Params(n_jobs=4).to_dict())
-    t12 = pipeline.run_extraction(dem_path, Params(azimuths=12, n_jobs=4).to_dict())
+    t6 = pipeline.run_extraction(dem_path, Params(n_jobs=4, clustering='tile').to_dict())
+    t12 = pipeline.run_extraction(dem_path, Params(azimuths=12, n_jobs=4,
+                                                   clustering='tile').to_dict())
     assert set(t6['lines']['quad']) <= set(range(6))
     # v1.0.1 (12 azimuths, OLS, defaults) gave 2495 lines on this DEM
     assert len(t12['lines']) == 2495
@@ -218,3 +222,70 @@ def test_tls_name_and_pca_alias(dem_path):
         ln.convert_points_to_line(c, line_fit='principal')
     # saved GUI parameter files with the old name still load
     assert Params.from_dict(Params().to_dict() | {'line_fit': 'pca'}).line_fit == 'tls'
+
+
+# ---------------------------------------------------------------- global clustering
+
+def _lengths(df):
+    return np.hypot(df.max_x - df.min_x, df.max_y - df.min_y).values
+
+
+@pytest.mark.parametrize('downscale', [1, 0.5, 0.3])
+def test_global_clustering_independent_of_tile_size(dem_path, downscale):
+    runs = {s: ln.dem_to_shp(dem_path, split_size=s, save_to_file=False, n_jobs=2,
+                             downscale=downscale)
+            for s in (150, 400, 5000)}
+    ref = sort_lines(runs[5000])
+    assert len(ref) > 0
+    for s, df in runs.items():
+        assert len(df) == len(ref), s
+        assert np.allclose(sort_lines(df), ref), s
+
+
+def test_tile_clustering_cuts_lines_at_tile_edges(dem_path, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    glob_ = ln.dem_to_shp(dem_path, split_size=100, save_to_file=False, n_jobs=2)
+    tile = ln.dem_to_shp(dem_path, tempfolder=str(tmp_path / 'temp'), split_size=100,
+                         save_to_file=False, n_jobs=2, clustering='tile')
+    assert _lengths(tile).max() < 0.8 * _lengths(glob_).max()
+    assert _lengths(tile).sum() < 0.95 * _lengths(glob_).sum()
+
+
+@pytest.mark.parametrize('line_fit', ['ols', 'tls'])
+def test_global_single_tile_matches_dem_to_line_points_and_fits(dem_path, tmp_path, line_fit):
+    """With one tile, the global path sees the same points and fits the same raw lines."""
+    from pylineament import pylineament as P
+    P.image_splitting(dem_path, 100000, str(tmp_path))
+    _, dem, _, _ = P.read_raster(str(tmp_path / '0000.tiff'))
+    cont, *_ = P.extract_lineament_points(P.raster_resize(dem, 1))
+    old = P.convert_points_to_line(cont, line_fit=line_fit)
+    with rasterio.open(dem_path) as ds:
+        pts = P.extract_tile_points(dem_path, (0, ds.width, 0, ds.height))
+    new = P.fit_lines(pd.concat([P.cluster_points(p, q) for q, p in enumerate(pts)]), line_fit)
+    m = old.merge(new, on=['quad', 'group'], suffixes=('_o', '_n'))
+    assert len(old) == len(new) == len(m) > 0
+    for c in ['min_x', 'max_x', 'min_y', 'max_y']:
+        assert np.allclose(m[c + '_o'], m[c + '_n'], atol=1e-6)
+
+
+def test_reduce_lines_px_matches_reduce_lines(dem_path, tmp_path):
+    from pylineament import pylineament as P
+    P.image_splitting(dem_path, 100000, str(tmp_path))
+    _, dem, ext, _ = P.read_raster(str(tmp_path / '0000.tiff'))
+    cont, *_ = P.extract_lineament_points(dem)
+    raw = P.convert_points_to_line(cont)
+    _, _, old = P.reduce_lines(raw.copy(), ext, dem.shape)
+    new = P.reduce_lines_px(raw.copy())
+    o = old[['min_x_', 'max_x_', 'min_y_', 'max_y_']].values
+    n = new[['min_x', 'max_x', 'min_y', 'max_y']].values
+    assert len(o) == len(n)
+    assert np.allclose(o[np.lexsort(o.T[::-1])], n[np.lexsort(n.T[::-1])])
+
+
+def test_resize_dem_always_resamples():
+    from pylineament import pylineament as P
+    z = np.zeros((100, 120))
+    z[40:60, 50:70] = 300.0          # raster_resize returns such a DEM unchanged (min stays 0)
+    assert P.raster_resize(z, 0.5).shape == (100, 120)
+    r = P.resize_dem(z, 0.5)
+    assert r.shape == (50, 60) and 0 <= r.min() and r.max() <= 300
