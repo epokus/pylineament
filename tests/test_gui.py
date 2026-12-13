@@ -68,6 +68,43 @@ def test_open_preview_run(qtbot, win, dem_path, tmp_path, monkeypatch):
     assert os.path.exists(out) and os.path.exists(out.replace('.shp', '_params.json'))
     assert win.result is not None and len(win.result['lines']) > 0
     assert win.act_run.isEnabled()
+    # scaling statistics are computed in a thread, shown in a table and saved as JSON
+    qtbot.waitUntil(lambda: win.results._scaling is not None, timeout=60_000)
+    assert win.results.scaling_table.rowCount() == 7
+    assert 1.0 <= win.results._scaling['box_counting']['D'] <= 2.0
+    assert os.path.exists(out.replace('.shp', '_scaling.json'))
+    for k in range(win.results.scaling_choice.count()):
+        win.results.scaling_choice.setCurrentIndex(k)
+    # editing the fit range refits; Auto restores the default
+    rp = win.results
+    rp.scaling_choice.setCurrentIndex(3)
+    d0 = dict(rp._scaling['box_counting'])
+    sizes = d0['sizes']
+    rp.fit_lo.setValue(sizes[0])
+    rp.fit_hi.setValue(sizes[-1])
+    rp._fit_range_edited()
+    assert rp.fit_recalc.isEnabled()
+    assert not all(rp._scaling['box_counting']['used'])  # previewed, not yet recalculated
+    rp.fit_recalc.click()
+    assert not rp.fit_recalc.isEnabled()
+    assert all(rp._scaling['box_counting']['used'])
+    assert '(custom)' in rp.scaling_table.item(3, 4).text()
+    rp.fit_auto.click()
+    assert rp._scaling['box_counting']['used'] == d0['used']
+    # dragging the right-hand fit end snaps it to the nearest box size and refits
+    import numpy as np
+    import pyqtgraph as pg
+    handles = [it for it in rp.scaling_plot.getPlotItem().items if isinstance(it, pg.TargetItem)]
+    assert len(handles) == 2
+    target = sizes[-1]
+    handles[1].setPos((np.log10(target) - 0.05, handles[1].pos().y()))
+    handles[1].sigPositionChangeFinished.emit(handles[1])
+    qtbot.waitUntil(lambda: rp.fit_recalc.isEnabled(), timeout=5_000)
+    assert abs(rp.fit_hi.value() - target) < 1e-3
+    rp.fit_recalc.click()
+    assert abs(rp._scaling['box_counting']['fit_to'] - target) < 1e-9
+    rp.scaling_choice.setCurrentIndex(2)  # maximum likelihood: one handle, at L_min
+    assert sum(isinstance(it, pg.TargetItem) for it in rp.scaling_plot.getPlotItem().items) == 1
     shot(win, '03_results')
     win.tabs.setCurrentWidget(win.map)
     shot(win, '04_overview_lines')

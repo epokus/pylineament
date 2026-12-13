@@ -92,6 +92,25 @@ The preview of a tile is identical to what the full extraction produces for that
 <p>Number of lineaments, total, mean and median length (km for geographic or metric CRSs), a rose
 diagram of azimuths (10° bins, both directions) and a length histogram.
 <i>Export CSV…</i> saves the attribute table.</p>
+<p><b>Scaling statistics</b> (Bonnet et al. 2001; Clauset et al. 2009), also saved as
+<code>&lt;name&gt;_scaling.json</code>. Click a row to see its log–log plot; the red line is the fit.
+<b>Grey points are left out of the fit</b>. The default (<i>Auto</i>) range keeps the straight
+part of each curve and is described under the plot. Change it with <i>Fit from … to …</i>
+(<i>L_min</i> for maximum likelihood) or by dragging the round handles at the ends of the fit
+line (they snap to the nearest point). The points are recoloured at once; press
+<i>Recalculate</i> to redo the regression with the new range; the table marks a changed range as <i>(custom)</i>, and
+the JSON file is updated.</p>
+<ul>
+ <li><b>Lengths</b>, any positive value: the <i>cumulative</i> exponent c of N(&gt;L) ∝ L<sup>−c</sup>;
+     the <i>density</i> exponent a of n(L) ∝ L<sup>−a</sup>, fitted right of the truncation peak;
+     and the <i>maximum-likelihood</i> a above L<sub>min</sub> with a bootstrap 95 % range and the
+     KS distance (a good power law has a KS of a few hundredths). For a power law a = c + 1.</li>
+ <li><b>Spatial pattern</b>, between 1 and 2: the <i>box-counting</i> dimension D of the network
+     and the <i>two-point correlation</i> dimension D<sub>2</sub> of the lineament centres.
+     Box sizes and radii are set from the map extent and the median length.</li>
+ <li><b>Intensity</b>: P20 (lineaments per km²) and P21 (km of lineament per km²), over the
+     raster extent including NoData.</li>
+</ul>
 
 <h2>Parameters</h2>
 {_param_table()}

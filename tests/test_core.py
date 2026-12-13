@@ -289,3 +289,53 @@ def test_resize_dem_always_resamples():
     assert P.raster_resize(z, 0.5).shape == (100, 120)
     r = P.resize_dem(z, 0.5)
     assert r.shape == (50, 60) and 0 <= r.min() and r.max() <= 300
+
+
+# --------------------------------------------------------------------------- scaling statistics
+def _synthetic_lines(n=4000, a=3.0, lmin=1.0, extent=1000.0, seed=1):
+    """Lines with power-law lengths (density exponent a), random centres and directions."""
+    rng = np.random.default_rng(seed)
+    L = lmin * (1 - rng.random(n)) ** (-1 / (a - 1))
+    cx, cy = rng.random(n) * extent, rng.random(n) * extent
+    t = rng.random(n) * np.pi
+    dx, dy = np.cos(t) * L / 2, np.sin(t) * L / 2
+    return pd.DataFrame(dict(min_x=cx - dx, max_x=cx + dx, min_y=cy - dy, max_y=cy + dy))
+
+
+def test_scaling_recovers_power_law_and_random_pattern():
+    from pylineament.scaling import scaling_summary
+    r = scaling_summary(_synthetic_lines(), area=1000.0 ** 2, n_boot=100)
+    assert r['mle']['ci95'][0] - 0.1 < 3.0 < r['mle']['ci95'][1] + 0.1
+    assert r['mle']['ks'] < 0.05
+    assert abs(r['cumulative']['c'] - 2.0) < 0.3
+    assert abs(r['density']['a'] - 3.0) < 0.4
+    assert abs(r['correlation']['D2'] - 2.0) < 0.15     # random centres fill the plane
+    assert 1.0 <= r['box_counting']['D'] <= 2.05
+
+
+def test_box_counting_of_parallel_lines_is_one_at_small_boxes():
+    from pylineament.scaling import box_counting
+    K = np.array([[0, y, 1000, y] for y in (0, 500, 1000)], float)
+    b = box_counting(K, fit_range=(1, 20))
+    assert abs(b['D'] - 1.0) < 0.05
+
+
+def test_scaling_needs_ten_lines():
+    from pylineament.scaling import scaling_summary
+    with pytest.raises(ValueError):
+        scaling_summary(_synthetic_lines(n=5))
+
+
+def test_refit_changes_range_and_auto_restores():
+    from pylineament.scaling import mle_at, refit, scaling_summary
+    r = scaling_summary(_synthetic_lines(), area=1000.0 ** 2, n_boot=50)
+    d = r['box_counting']
+    lo, hi = d['sizes'][1], d['sizes'][3]
+    d2 = refit(d, 'box_counting', lo, hi)
+    assert d2['points'] == 3 and sum(d2['used']) == 3
+    assert d2['fit_from'] == pytest.approx(lo) and d2['fit_to'] == pytest.approx(hi)
+    back = refit(d2, 'box_counting')
+    assert back['D'] == pytest.approx(d['D']) and back['used'] == d['used']
+    m = mle_at(r['lengths'], 2.0, n_boot=50, auto_lmin=r['mle']['auto_lmin'])
+    assert m['lmin'] == 2.0 and m['n_tail'] == int((r['lengths'] >= 2.0).sum())
+    assert abs(m['a'] - 3.0) < 0.3

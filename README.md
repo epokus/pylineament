@@ -39,7 +39,10 @@ Run `pylineament` (or `python -m pylineament.gui`) to open the GUI:
 3. **Run extraction** (Ctrl+R) to process all tiles in parallel and write a shapefile. Progress,
    ETA and Cancel are in the status bar. The parameters are saved next to the shapefile as
    `<name>_params.json`.
-4. The *Results* tab shows counts, lengths, a rose diagram and a length histogram.
+4. The *Results* tab shows counts, lengths, a rose diagram, a length histogram and scaling
+   statistics: length exponents (cumulative, density, maximum likelihood), the box-counting and
+   two-point correlation dimensions, and intensities P20/P21, each with a log-log plot. They are
+   saved as `<name>_scaling.json`.
 
 The *Style* tab sets colours and widths of every layer, and the *How to use* tab (F1) explains
 each parameter. *Parameters > Copy as Python* gives the equivalent `dem_to_shp(...)` call; the GUI
@@ -82,6 +85,7 @@ python -m pytest tests
 | `hillshade()`                | Generates a hillshade image for visualization.               |
 | `dem_to_line()`              | Extracts lineaments directly from a DEM file.                |
 | `dem_to_shp()`               | Full workflow: extract + merge + export to shapefile.        |
+| `scaling_summary()`          | Length exponents, box-counting and correlation dimensions.   |
 
 
 ## Example Workflow

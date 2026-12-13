@@ -1,3 +1,5 @@
+from . import scaling
+from .scaling import scaling_summary
 from .pylineament import (
     read_raster,
     reduce_lines,
@@ -48,4 +50,6 @@ __all__ = [
     "points_to_lines",
     "write_lines_shp",
     "dem_to_lines_global",
+    "scaling",
+    "scaling_summary",
 ]

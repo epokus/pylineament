@@ -127,6 +127,7 @@ class MainWindow(QMainWindow):
         self.preview.plot.hovered.connect(self._hover)
         self.results = ResultsPanel()
         self.results.export_csv_requested.connect(self.export_csv)
+        self.results.log_message.connect(lambda m, level: self.log.log(m, level))
         self.tabs = QTabWidget()
         self.tabs.addTab(self.map, 'Overview')
         self.tabs.addTab(self.preview, 'Tile preview')
