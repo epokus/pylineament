@@ -51,6 +51,33 @@ def self_test(dem, out_dir):
     return 0 if report['ok'] else 1
 
 
+def _splash():
+    """Splash screen while the main window (numpy, rasterio, pyqtgraph, ...) is loading."""
+    import os
+
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtGui import QColor, QPixmap
+    from PyQt5.QtWidgets import QApplication, QSplashScreen
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'splash.jpg')
+    pix = QPixmap(path)
+    if pix.isNull():
+        return None
+    pix.setDevicePixelRatio(2.0)          # drawn at twice its display size
+    try:
+        from importlib.metadata import version
+        v = 'v' + version('pylineament')
+    except Exception:
+        v = ''
+    splash = QSplashScreen(pix)
+    f = splash.font()
+    f.setPointSize(10)
+    splash.setFont(f)
+    splash.show()
+    splash.showMessage(f'{v}   Loading…  ', Qt.AlignBottom | Qt.AlignRight, QColor(200, 214, 226))
+    QApplication.processEvents()
+    return splash
+
+
 def main(argv=None):
     multiprocessing.freeze_support()  # required for worker processes in a PyInstaller build
     argv = sys.argv if argv is None else argv
@@ -66,10 +93,13 @@ def main(argv=None):
     app.setOrganizationName('pylineament')
     app.setStyle('Fusion')
 
+    splash = _splash()
     from .main_window import MainWindow
     win = MainWindow()
     sys.excepthook = _excepthook(win)
     win.show()
+    if splash is not None:
+        splash.finish(win)
     if len(argv) > 1:
         win.open_raster(argv[1])
     return app.exec_()

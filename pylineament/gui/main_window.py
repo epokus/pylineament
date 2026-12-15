@@ -5,7 +5,7 @@ import time
 import numpy as np
 
 from PyQt5.QtCore import QSettings, Qt, QTimer
-from PyQt5.QtGui import QIcon, QKeySequence
+from PyQt5.QtGui import QIcon, QKeySequence, QPixmap
 from PyQt5.QtWidgets import (QAction, QApplication, QDockWidget, QFileDialog, QFormLayout,
                              QGroupBox, QLabel, QMainWindow, QMessageBox, QProgressBar,
                              QPushButton, QScrollArea, QSizePolicy, QStyle, QTabWidget, QVBoxLayout,
@@ -27,6 +27,7 @@ RASTER_FILTER = 'Rasters (*.tif *.tiff *.jpg *.jpeg *.png);;GeoTIFF (*.tif *.tif
 RASTER_EXT = ('.tif', '.tiff', '.jpg', '.jpeg', '.png')
 MAX_RECENT = 8
 ICON = os.path.join(os.path.dirname(__file__), 'icon.ico')
+LOGO = os.path.join(os.path.dirname(__file__), 'sedstrat_logo.png')
 
 
 class MainWindow(QMainWindow):
@@ -591,15 +592,27 @@ class MainWindow(QMainWindow):
         self.help.scrollToAnchor('top')
 
     def about(self):
+        self.about_box().exec_()
+
+    def about_box(self):
         from importlib.metadata import PackageNotFoundError, version
         try:
             v = version('pylineament')
         except PackageNotFoundError:
             v = 'dev'
-        QMessageBox.about(self, 'About Pylineament',
-                          f'<b>Pylineament</b> {v}<br>Geological lineament extraction from DEMs.'
-                          '<br><a href="https://github.com/epokus/pylineament">'
-                          'github.com/epokus/pylineament</a>')
+        box = QMessageBox(self)
+        box.setWindowTitle('About Pylineament')
+        box.setTextFormat(Qt.RichText)
+        box.setText(f'<h3>Pylineament {v}</h3>'
+                    'Geological lineament extraction from digital elevation models.<br><br>'
+                    'Developed at <b>Sedstrat-lab</b> – '
+                    '<a href="https://sedstrat-lab.com">sedstrat-lab.com</a><br>'
+                    'Open source (MIT licence) – '
+                    '<a href="https://github.com/epokus/pylineament">github.com/epokus/pylineament</a>')
+        logo = QPixmap(LOGO)
+        if not logo.isNull():
+            box.setIconPixmap(logo.scaledToWidth(180, Qt.SmoothTransformation))
+        return box
 
     def dragEnterEvent(self, e):
         urls = e.mimeData().urls()

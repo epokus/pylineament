@@ -46,7 +46,8 @@ def _param_table():
 
 
 # screenshots, made with tools/make_help_screenshots.py
-HELP_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'help')
+GUI_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+HELP_DIR = os.path.join(GUI_DIR, 'help')
 
 
 def _img(name, width, caption):
@@ -66,7 +67,11 @@ def help_html(width=900):
     w = max(400, width)
     return _CSS + f"""
 <a name="top"></a>
-<h1>How to use Pylineament</h1>
+<table width="100%" cellspacing="0"><tr>
+<td valign="middle"><h1>How to use Pylineament</h1></td>
+<td align="right" valign="middle"><a href="https://sedstrat-lab.com"><img src="sedstrat_mark.png" height="48"></a><br>
+<span class="cap">Developed at Sedstrat-lab</span></td>
+</tr></table>
 <p>Pylineament extracts geological lineaments from a DEM. It builds hillshades lit from the horizon
 from 6 azimuths (0–150°; azimuths 180° apart give the same edges, so these cover every direction),
 detects edges with a Prewitt filter, clusters the edge pixels with DBSCAN, fits a straight line to
@@ -206,6 +211,16 @@ change the display, never the extraction.</p>
 <p>The <i>Style</i> tab on the left also sets the colour (including transparency), width and dash style
 of every line layer, and the symbol, size, opacity and colouring of the edge points. Styles are
 remembered between sessions.</p>
+
+<h2>About</h2>
+<table cellspacing="0"><tr>
+<td valign="top"><a href="https://sedstrat-lab.com"><img src="sedstrat_logo.png" width="220"></a></td>
+<td valign="top" style="padding-left:16px">
+<p><b>Pylineament</b> is developed at <b>Sedstrat-lab</b>
+(<a href="https://sedstrat-lab.com">sedstrat-lab.com</a>). It is open source under the MIT licence;
+source code, issues and releases are at
+<a href="https://github.com/epokus/pylineament">github.com/epokus/pylineament</a>.</p>
+</td></tr></table>
 """
 
 
@@ -213,7 +228,7 @@ class HelpView(QTextBrowser):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setOpenExternalLinks(True)
-        self.setSearchPaths([HELP_DIR])
+        self.setSearchPaths([HELP_DIR, GUI_DIR])
         self._width = None
         self._render()
 
