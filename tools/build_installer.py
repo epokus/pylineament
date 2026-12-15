@@ -54,12 +54,15 @@ def main():
     if code != 0 or not report.get('ok'):
         sys.exit('self-test failed')
 
-    # 3. installer
+    # 3. installer, compiled locally (Inno Setup's output on a synced drive can vanish) and copied
+    local = os.path.join(BUILD, 'installer')
+    os.makedirs(local, exist_ok=True)
+    run([iscc, f'/DAppVersion={version}', f'/DSourceDir={app}', f'/DOutputDir={local}',
+         os.path.join(ROOT, 'installer', 'pylineament.iss')])
+    name = f'pylineament-{version}-setup.exe'
     out = os.path.join(ROOT, 'dist')
     os.makedirs(out, exist_ok=True)
-    run([iscc, f'/DAppVersion={version}', f'/DSourceDir={app}', f'/DOutputDir={out}',
-         os.path.join(ROOT, 'installer', 'pylineament.iss')])
-    setup = os.path.join(out, f'pylineament-{version}-setup.exe')
+    setup = shutil.copy(os.path.join(local, name), os.path.join(out, name))
     print(f'\nInstaller: {setup} ({os.path.getsize(setup) / 1e6:.0f} MB)')
 
 
