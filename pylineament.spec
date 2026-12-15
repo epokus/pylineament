@@ -24,6 +24,7 @@ hiddenimports = (
 )
 datas = (
     [(os.path.join(ROOT, 'pylineament', 'gui', 'icon.ico'), 'pylineament/gui')]
+    + [(os.path.join(ROOT, 'pylineament', 'gui', 'help', '*.jpg'), 'pylineament/gui/help')]
     + collect_data_files('rasterio')
     + collect_data_files('fiona')
     + collect_data_files('pyqtgraph', includes=['colors/maps/*'])

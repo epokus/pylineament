@@ -56,7 +56,7 @@ pylineament = "pylineament.gui:main"
 include = ["pylineament*"]
 
 [tool.setuptools.package-data]
-"pylineament.gui" = ["icon.ico"]
+"pylineament.gui" = ["icon.ico", "help/*.jpg"]
 
 
 

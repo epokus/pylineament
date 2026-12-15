@@ -8,7 +8,8 @@ from PyQt5.QtCore import QSettings, Qt, QTimer
 from PyQt5.QtGui import QIcon, QKeySequence
 from PyQt5.QtWidgets import (QAction, QApplication, QDockWidget, QFileDialog, QFormLayout,
                              QGroupBox, QLabel, QMainWindow, QMessageBox, QProgressBar,
-                             QPushButton, QScrollArea, QStyle, QTabWidget, QVBoxLayout, QWidget)
+                             QPushButton, QScrollArea, QSizePolicy, QStyle, QTabWidget, QVBoxLayout,
+                             QWidget)
 
 from .jobs import ExtractionRunner, PreviewRunner
 from .params import Params
@@ -175,6 +176,10 @@ class MainWindow(QMainWindow):
         a.triggered.connect(self.cancel_run)
         a = self.act_export = QAction('Export lineaments as &CSV…', self)
         a.triggered.connect(self.export_csv)
+        a = self.act_help = QAction(st.standardIcon(QStyle.SP_DialogHelpButton), '&Help', self)
+        a.setShortcut('F1')
+        a.setToolTip('How to use Pylineament (F1)')
+        a.triggered.connect(self.show_help)
         a = self.act_quit = QAction('&Quit', self)
         a.setShortcut(QKeySequence.Quit)
         a.triggered.connect(self.close)
@@ -201,8 +206,7 @@ class MainWindow(QMainWindow):
         m.addAction(self.log_dock.toggleViewAction())
 
         m = self.menuBar().addMenu('&Help')
-        a = m.addAction('&How to use', lambda: self.tabs.setCurrentWidget(self.help))
-        a.setShortcut('F1')
+        m.addAction(self.act_help)
         m.addAction('&About', self.about)
 
         tb = self.addToolBar('Main')
@@ -210,6 +214,10 @@ class MainWindow(QMainWindow):
         tb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         for a in (self.act_open, self.act_preview, self.act_run, self.act_cancel):
             tb.addAction(a)
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        tb.addWidget(spacer)
+        tb.addAction(self.act_help)
 
     def _update_actions(self):
         has = self.raster is not None
@@ -578,6 +586,10 @@ class MainWindow(QMainWindow):
             self.log.log(f'Exported {len(self.result["lines"])} lineaments to {path}', 'ok')
 
     # ============================================================== misc
+    def show_help(self):
+        self.tabs.setCurrentWidget(self.help)
+        self.help.scrollToAnchor('top')
+
     def about(self):
         from importlib.metadata import PackageNotFoundError, version
         try:

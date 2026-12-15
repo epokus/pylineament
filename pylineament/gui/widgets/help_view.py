@@ -1,3 +1,6 @@
+import os
+
+from PyQt5.QtGui import QImageReader
 from PyQt5.QtWidgets import QTextBrowser
 
 from ..params import AZIMUTH_SETS, CLUSTERINGS, LINE_FITS, SPECS, Params
@@ -11,6 +14,8 @@ _CSS = """
  th { background: #e8eef5; text-align: left; }
  .key { background: #f1f1f1; border: 1px solid #ccc; padding: 0 4px; font-family: Consolas; }
  .tip { background: #fff8e1; border-left: 4px solid #f2b400; padding: 6px; }
+ .cap { color: #555; font-size: 9pt; }
+ .num { background: #d81b60; color: white; font-weight: bold; padding: 0 5px; }
 </style>
 """
 
@@ -40,13 +45,48 @@ def _param_table():
             + ''.join(rows) + '</table>')
 
 
-def help_html():
+# screenshots, made with tools/make_help_screenshots.py
+HELP_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'help')
+
+
+def _img(name, width, caption):
+    path = os.path.join(HELP_DIR, name)
+    if not os.path.exists(path):
+        return ''
+    width = min(width, QImageReader(path).size().width())   # never enlarge
+    return (f'<p align="center"><img src="{name}" width="{width}"><br>'
+            f'<span class="cap">{caption}</span></p>')
+
+
+def _n(k):
+    return f'<span class="num">&nbsp;{k}&nbsp;</span>'
+
+
+def help_html(width=900):
+    w = max(400, width)
     return _CSS + f"""
+<a name="top"></a>
 <h1>How to use Pylineament</h1>
 <p>Pylineament extracts geological lineaments from a DEM. It builds hillshades lit from the horizon
 from 6 azimuths (0–150°; azimuths 180° apart give the same edges, so these cover every direction),
 detects edges with a Prewitt filter, clusters the edge pixels with DBSCAN, fits a straight line to
 each cluster and finally merges nearby segments.</p>
+
+<h2>The window</h2>
+{_img('01_main_window.jpg', w, 'The main window after opening a DEM.')}
+<table cellspacing="0">
+<tr><td>{_n(1)}</td><td><b>Open DEM</b> (<span class="key">Ctrl+O</span>). You can also drag a file onto
+  the window.</td></tr>
+<tr><td>{_n(2)}</td><td><b>Raster</b>: size, coordinate system, pixel size and extent of the open
+  DEM.</td></tr>
+<tr><td>{_n(3)}</td><td><b>Parameters</b> of the extraction. Hover over a name for a short explanation;
+  all are described in the <a href="#parameters">table below</a>.</td></tr>
+<tr><td>{_n(4)}</td><td><b>Run extraction</b> (<span class="key">Ctrl+R</span>) of the whole DEM.</td></tr>
+<tr><td>{_n(5)}</td><td><b>Tabs</b>: Overview, Tile preview, Results and this page.</td></tr>
+<tr><td>{_n(6)}</td><td><b>Map</b> of the whole DEM with the tile grid. Click a tile to preview it.</td></tr>
+<tr><td>{_n(7)}</td><td><b>Log</b>: every message, warning and error.</td></tr>
+<tr><td>{_n(8)}</td><td><b>Help</b> (<span class="key">F1</span>) opens this page.</td></tr>
+</table>
 
 <h2>Quick start</h2>
 <ol>
@@ -74,7 +114,11 @@ each cluster and finally merges nearby segments.</p>
 the <b>preview lines</b> of the last previewed tile and the <b>extracted lineaments</b> of the
 last full run. Each layer has a checkbox above the map. The status bar shows the coordinates,
 elevation and tile under the cursor.</p>
+{_img('04_overview_result.jpg', w, 'Overview after a full run: the extracted lineaments (red) on the '
+       'elevation map, and the preview lines of the selected tile (green).')}
 <h3>Tile preview</h3>
+{_img('02_tile_preview.jpg', w, 'Tile preview: hillshade of one azimuth with the edge points (coloured '
+       'by azimuth), the fitted lines (orange) and the final lines (red).')}
 <p>Shows each processing step for one tile:</p>
 <ul>
  <li><b>Background</b>: the tile DEM (optionally shaded), the hillshade the algorithm sees
@@ -89,6 +133,8 @@ elevation and tile under the cursor.</p>
 <p>The line under the map gives the number of points, clusters and lines, and the compute time.
 The preview of a tile is identical to what the full extraction produces for that tile.</p>
 <h3>Results</h3>
+{_img('03_results.jpg', w, 'Results tab: summary, rose diagram, length histogram and scaling '
+       'statistics with the log–log plot of the selected method.')}
 <p>Number of lineaments, total, mean and median length (km for geographic or metric CRSs), a rose
 diagram of azimuths (10° bins, both directions) and a length histogram.
 <i>Export CSV…</i> saves the attribute table.</p>
@@ -112,6 +158,7 @@ the JSON file is updated.</p>
      raster extent including NoData.</li>
 </ul>
 
+<a name="parameters"></a>
 <h2>Parameters</h2>
 {_param_table()}
 <p><i>Worker processes</i> and <i>Keep intermediate files</i> only affect the full run, not the
@@ -143,11 +190,13 @@ never give lines.</div>
      (<i>View &gt; Log</i>).</li>
  <li>If one tile fails during a run, the other tiles still finish and the failure is listed in the
      log and the Results summary.</li>
- <li>Lines are cut at tile edges because tiles do not overlap. Use a larger tile size if long
-     lineaments matter.</li>
+ <li>With <i>Clustering = Global</i> (the default) lineaments continue across tile edges. With
+     <i>Clustering = Tile</i> each tile is clustered on its own, so lines are cut at tile edges; use a
+     larger tile size if long lineaments matter.</li>
 </ul>
 
 <h2>Styles</h2>
+{_img('05_style.jpg', w, 'The Style tab on the left.')}
 <p><b>Topography</b>: choose the elevation <i>palette</i> (Terrain, Hypsometric, Grey, Viridis,
 …, optionally reversed) and the <i>minimum</i> and <i>maximum</i> elevation it spans. The range is
 set to the 2–98 % percentiles of the DEM when a file is opened; <i>Auto</i> and <i>Full range</i>
@@ -164,4 +213,21 @@ class HelpView(QTextBrowser):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setOpenExternalLinks(True)
-        self.setHtml(help_html())
+        self.setSearchPaths([HELP_DIR])
+        self._width = None
+        self._render()
+
+    def _render(self):
+        """Screenshots fill the page width (up to their own size)."""
+        w = min(1400, self.viewport().width() - 40)
+        w = max(400, w // 50 * 50)
+        if w == self._width:
+            return
+        pos = self.verticalScrollBar().value()
+        self._width = w
+        self.setHtml(help_html(w))
+        self.verticalScrollBar().setValue(pos)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._render()
