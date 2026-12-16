@@ -342,11 +342,11 @@ def test_topography_range_and_palette(qtbot, win, dem_path):
     assert abs(t['vmin'] - lo) < 0.01 and abs(t['vmax'] - hi) < 0.01
     m = win.map
     assert m.background.currentText() == 'Elevation + hillshade' and m.legend.isVisible()
-    img1 = m.plot.image.image.copy()
+    img1 = m._images[win.raster.path].image.copy()
     assert img1.ndim == 3 and img1.shape[2] == 4
     sp = win.style_panel
     sp.palette.setCurrentIndex(sp.palette.findData('viridis'))
-    img2 = m.plot.image.image.copy()
+    img2 = m._images[win.raster.path].image.copy()
     assert not np.array_equal(img1, img2)
     # min/max: full range and manual values
     sp.range_requested.emit('full')
@@ -357,11 +357,11 @@ def test_topography_range_and_palette(qtbot, win, dem_path):
     assert t['vmax'] > t['vmin']
     # overlay strength changes the shaded background, not the plain elevation one
     sp.hs_opacity.setValue(0.0)
-    shaded0 = m.plot.image.image.copy()
+    shaded0 = m._images[win.raster.path].image.copy()
     m.background.setCurrentText('Elevation')
-    assert np.array_equal(m.plot.image.image, shaded0)
+    assert np.array_equal(m._images[win.raster.path].image, shaded0)
     m.background.setCurrentText('Hillshade')
-    assert m.plot.image.image.ndim == 2 and not m.legend.isVisible()
+    assert m._images[win.raster.path].image.ndim == 2 and not m.legend.isVisible()
 
 
 def test_preview_dem_backgrounds(qtbot, win, small_dem_path, preview_result):
@@ -411,3 +411,68 @@ def test_azimuths_parameter_in_gui(qtbot, win, small_dem_path, preview_result):
     twelve = dict(preview_result, azimuths=list(range(0, 360, 30)))
     win._preview_done(5, twelve)
     assert win.preview.azimuth.count() == 12
+
+
+def _crop(src, dst, col, row, w=420, h=300):
+    import rasterio
+    with rasterio.open(src) as ds:
+        win = rasterio.windows.Window(col, row, w, h)
+        profile = ds.profile | dict(width=w, height=h, transform=ds.window_transform(win))
+        with rasterio.open(dst, 'w', **profile) as out:
+            out.write(ds.read(1, window=win), 1)
+    return str(dst)
+
+
+def test_multiple_files(qtbot, win, dem_path, tmp_path, monkeypatch):
+    import fiona
+    a = _crop(dem_path, tmp_path / 'a.tif', 0, 0)
+    b = _crop(dem_path, tmp_path / 'b.tif', 500, 400)
+    monkeypatch.setattr(QFileDialog, 'getOpenFileNames', lambda *k, **kw: ([a, b], ''))
+    win.open_dialog()
+    assert win.files.paths() == [os.path.abspath(a), os.path.abspath(b)]
+    assert win.files.checked_paths() == win.files.paths()
+    assert win.raster.path == os.path.abspath(a)               # first new file is active
+    assert len(win.map.rasters) == 2 and 'Run extraction (2 files)' in win.run_button.text()
+    # adding the same file again does nothing
+    win.add_files([a])
+    assert len(win.files.paths()) == 2
+    # only checked files are drawn
+    win.files.set_checked(os.path.abspath(b), False)
+    assert [r.path for r in win.map.rasters] == [os.path.abspath(a)]
+    win.files.set_checked(os.path.abspath(b), True)
+    # selecting a row makes it the active file
+    win.files.set_current(os.path.abspath(b))
+    assert win.raster.path == os.path.abspath(b)
+
+    # separate shapefiles (default)
+    assert win.export_separately.isChecked()
+    out_dir = tmp_path / 'sep'
+    out_dir.mkdir()
+    monkeypatch.setattr(QFileDialog, 'getExistingDirectory', lambda *k, **kw: str(out_dir))
+    with qtbot.waitSignal(win.runner.finished, timeout=600_000):
+        win.run_extraction()
+    for stem in ('a', 'b'):
+        assert (out_dir / f'{stem}_lineaments.shp').exists()
+        assert (out_dir / f'{stem}_lineaments_params.json').exists()
+    assert set(win.file_results) == {os.path.abspath(a), os.path.abspath(b)}
+    assert win.result is win.file_results[os.path.abspath(b)]['res']   # active file's result
+    win.files.set_current(os.path.abspath(a))
+    assert win.result is win.file_results[os.path.abspath(a)]['res']
+
+    # one merged shapefile with a source column
+    win.export_separately.setChecked(False)
+    merged = str(tmp_path / 'merged.shp')
+    monkeypatch.setattr(QFileDialog, 'getSaveFileName', lambda *k, **kw: (merged, ''))
+    with qtbot.waitSignal(win.runner.finished, timeout=600_000):
+        win.run_extraction()
+    n = sum(len(win.file_results[p]['res']['lines']) for p in win.files.paths())
+    with fiona.open(merged) as shp:
+        assert len(shp) == n
+        assert {f['properties']['source'] for f in shp} == {'a.tif', 'b.tif'}
+
+    # delete button and Clean up
+    win.files.remove(os.path.abspath(a))
+    assert win.files.paths() == [os.path.abspath(b)] and os.path.abspath(a) not in win.rasters
+    assert win.raster.path == os.path.abspath(b)
+    win.files.clean_button.click()
+    assert win.files.paths() == [] and win.raster is None and not win.act_run.isEnabled()

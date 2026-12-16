@@ -78,25 +78,33 @@ detects edges with a Prewitt filter, clusters the edge pixels with DBSCAN, fits 
 each cluster and finally merges nearby segments.</p>
 
 <h2>The window</h2>
-{_img('01_main_window.jpg', w, 'The main window after opening a DEM.')}
+{_img('01_main_window.jpg', w, 'The main window with two DEMs in the file list.')}
 <table cellspacing="0">
-<tr><td>{_n(1)}</td><td><b>Open DEM</b> (<span class="key">Ctrl+O</span>). You can also drag a file onto
-  the window.</td></tr>
-<tr><td>{_n(2)}</td><td><b>Raster</b>: size, coordinate system, pixel size and extent of the open
-  DEM.</td></tr>
-<tr><td>{_n(3)}</td><td><b>Parameters</b> of the extraction. Hover over a name for a short explanation;
-  all are described in the <a href="#parameters">table below</a>.</td></tr>
-<tr><td>{_n(4)}</td><td><b>Run extraction</b> (<span class="key">Ctrl+R</span>) of the whole DEM.</td></tr>
-<tr><td>{_n(5)}</td><td><b>Tabs</b>: Overview, Tile preview, Results and this page.</td></tr>
-<tr><td>{_n(6)}</td><td><b>Map</b> of the whole DEM with the tile grid. Click a tile to preview it.</td></tr>
-<tr><td>{_n(7)}</td><td><b>Log</b>: every message, warning and error.</td></tr>
-<tr><td>{_n(8)}</td><td><b>Help</b> (<span class="key">F1</span>) opens this page.</td></tr>
+<tr><td>{_n(1)}</td><td><b>Open DEMs</b> (<span class="key">Ctrl+O</span>): select one or more files.
+  You can also drag files onto the window.</td></tr>
+<tr><td>{_n(2)}</td><td><b>Files</b>: every opened DEM. Checked files are shown on the map and
+  processed by <i>Run extraction</i>; the selected row is the <i>active</i> file. ✕ removes a
+  file from the list, <i>Add files…</i> adds more and <i>Clean up</i> empties the list (the files
+  on disk are never changed).</td></tr>
+<tr><td>{_n(3)}</td><td><b>Raster</b>: size, coordinate system, pixel size and extent of the active
+  file.</td></tr>
+<tr><td>{_n(4)}</td><td><b>Parameters</b> of the extraction, the same for all files. Hover over a name
+  for a short explanation; all are described in the <a href="#parameters">table below</a>.</td></tr>
+<tr><td>{_n(5)}</td><td><b>Export SHP file separately</b> and <b>Run extraction</b>
+  (<span class="key">Ctrl+R</span>) of all checked files; see <a href="#multiple">Several
+  files</a>.</td></tr>
+<tr><td>{_n(6)}</td><td><b>Tabs</b>: Overview, Tile preview, Results and this page.</td></tr>
+<tr><td>{_n(7)}</td><td><b>Map</b> of the checked DEMs, with the tile grid of the active file. Click a
+  tile to preview it.</td></tr>
+<tr><td>{_n(8)}</td><td><b>Log</b>: every message, warning and error.</td></tr>
+<tr><td>{_n(9)}</td><td><b>Help</b> (<span class="key">F1</span>) opens this page.</td></tr>
 </table>
 
 <h2>Quick start</h2>
 <ol>
- <li><b>Open a DEM</b>: <span class="key">Ctrl+O</span>, <i>File &gt; Open DEM</i>, or drag a
-     GeoTIFF onto the window. JPEG/PNG images also work (coordinates are then in pixels).</li>
+ <li><b>Open one or more DEMs</b>: <span class="key">Ctrl+O</span>, <i>File &gt; Open DEMs</i>,
+     <i>Add files…</i>, or drag GeoTIFFs onto the window. JPEG/PNG images also work (coordinates
+     are then in pixels). Click a row of the file list to make it the active file.</li>
  <li><b>Check the tile grid</b> on the <i>Overview</i> tab. The DEM is processed in square tiles
      (<i>Tile size</i>). Click a tile to preview it.</li>
  <li><b>Preview and tune</b> on the <i>Tile preview</i> tab. Nothing is extracted when a DEM is
@@ -105,12 +113,29 @@ each cluster and finally merges nearby segments.</p>
      Tick <i>Auto preview</i> (off by default) to recompute automatically half a second after
      each parameter change.</li>
  <li><b>Run the extraction</b>: <span class="key">Ctrl+R</span> or <i>Run extraction…</i>.
-     Choose the output shapefile. All tiles are processed in parallel; you can cancel at any time
-     with <span class="key">Esc</span>.</li>
+     For one file, choose the output shapefile; for several, see below. All tiles are processed in
+     parallel; you can cancel at any time with <span class="key">Esc</span>.</li>
  <li><b>Inspect the results</b> on the <i>Results</i> tab (rose diagram, lengths) and on the
      <i>Overview</i>. The parameters are saved next to the shapefile as
      <code>&lt;name&gt;_params.json</code>.</li>
 </ol>
+
+<a name="multiple"></a>
+<h2>Several files</h2>
+<p>All <b>checked</b> files in the file list are processed, one after another, with the same
+parameters. Tune the parameters on one file with the tile preview first.</p>
+<ul>
+ <li><b>Export SHP file separately</b> (checked, the default): choose a folder; each DEM gives
+     <code>&lt;DEM name&gt;_lineaments.shp</code> and its <code>_params.json</code>. Existing
+     shapefiles are only overwritten after you confirm.</li>
+ <li><b>Unchecked</b>: choose one shapefile; it holds the lineaments of all DEMs, with a
+     <code>source</code> column naming the DEM of each lineament. The DEMs must have the same
+     coordinate system.</li>
+</ul>
+<p>The status bar shows which file is running and the time left for the whole batch. If one file
+fails, the others still run and the failure is listed in the log. After the run, the map shows the
+lineaments of all checked files, and the <i>Results</i> tab shows the active file: click another
+row to see its results.</p>
 
 <h2>The tabs</h2>
 <h3>Overview</h3>

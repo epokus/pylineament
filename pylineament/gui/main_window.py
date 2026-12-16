@@ -6,7 +6,7 @@ import numpy as np
 
 from PyQt5.QtCore import QSettings, Qt, QTimer
 from PyQt5.QtGui import QIcon, QKeySequence, QPixmap
-from PyQt5.QtWidgets import (QAction, QApplication, QDockWidget, QFileDialog, QFormLayout,
+from PyQt5.QtWidgets import (QAction, QApplication, QCheckBox, QDockWidget, QFileDialog, QFormLayout,
                              QGroupBox, QLabel, QMainWindow, QMessageBox, QProgressBar,
                              QPushButton, QScrollArea, QSizePolicy, QStyle, QTabWidget, QVBoxLayout,
                              QWidget)
@@ -15,6 +15,7 @@ from .jobs import ExtractionRunner, PreviewRunner
 from .params import Params
 from .raster import RasterInfo
 from .style import merge_style
+from .widgets.files_panel import FilesPanel
 from .widgets.help_view import HelpView
 from .widgets.log_panel import LogPanel
 from .widgets.map_view import MapView
@@ -39,7 +40,9 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
         self.settings = settings or QSettings('pylineament', 'pylineament-gui')
 
-        self.raster = None
+        self.raster = None          # active file (raster info, tile grid, preview)
+        self.rasters = {}           # path -> RasterInfo of every file in the list
+        self.file_results = {}      # path -> dict(res=..., out_path=..., params=...)
         self.tiles = []
         self.tile = None
         self.result = None
@@ -55,6 +58,7 @@ class MainWindow(QMainWindow):
 
         self.runner = ExtractionRunner(self)
         self.runner.stage.connect(lambda s: self.log.log(s))
+        self.runner.file_started.connect(self._run_file_started)
         self.runner.progress.connect(self._run_progress)
         self.runner.finished.connect(self._run_finished)
         self.runner.failed.connect(self._run_failed)
@@ -71,7 +75,15 @@ class MainWindow(QMainWindow):
 
     # ================================================================== UI
     def _build_ui(self):
-        # left: raster info + parameters
+        # left: file list + raster info + parameters
+        self.files = FilesPanel()
+        self.files.add_requested.connect(self.open_dialog)
+        self.files.current_changed.connect(self._activate)
+        self.files.checked_changed.connect(self._checked_changed)
+        self.files.removed.connect(self._file_removed)
+        self.files_box = QGroupBox('Files')
+        QVBoxLayout(self.files_box).addWidget(self.files)
+
         self.info_box = QGroupBox('Raster')
         self.info_form = QFormLayout(self.info_box)
         self.info_labels = {}
@@ -89,6 +101,13 @@ class MainWindow(QMainWindow):
         pbox = QGroupBox('Parameters')
         QVBoxLayout(pbox).addWidget(self.params_panel)
 
+        self.export_separately = QCheckBox('Export SHP file separately')
+        self.export_separately.setChecked(True)
+        self.export_separately.setToolTip(
+            'Checked: one shapefile per DEM, written to a folder you choose.\n'
+            'Unchecked: the lineaments of all checked DEMs in one shapefile, with a "source" '
+            'column (the DEMs must share one coordinate system).')
+
         self.run_button = QPushButton('Run extraction…')
         self.run_button.setIcon(self.style().standardIcon(QStyle.SP_MediaPlay))
         self.run_button.setMinimumHeight(34)
@@ -96,8 +115,10 @@ class MainWindow(QMainWindow):
 
         left = QWidget()
         ll = QVBoxLayout(left)
+        ll.addWidget(self.files_box)
         ll.addWidget(self.info_box)
         ll.addWidget(pbox)
+        ll.addWidget(self.export_separately)
         ll.addWidget(self.run_button)
         ll.addStretch()
         self.style_panel = StylePanel()
@@ -163,7 +184,7 @@ class MainWindow(QMainWindow):
 
     def _build_actions(self):
         st = self.style()
-        a = self.act_open = QAction(st.standardIcon(QStyle.SP_DialogOpenButton), '&Open DEM…', self)
+        a = self.act_open = QAction(st.standardIcon(QStyle.SP_DialogOpenButton), '&Open DEMs…', self)
         a.setShortcut(QKeySequence.Open)
         a.triggered.connect(self.open_dialog)
         a = self.act_preview = QAction(st.standardIcon(QStyle.SP_BrowserReload), '&Preview tile', self)
@@ -223,14 +244,18 @@ class MainWindow(QMainWindow):
     def _update_actions(self):
         has = self.raster is not None
         running = self.runner.running
+        n = len(self.files.checked_paths())
         self.act_preview.setEnabled(has)
-        self.act_run.setEnabled(has and not running)
-        self.run_button.setEnabled(has and not running)
+        self.act_run.setEnabled(n > 0 and not running)
+        self.run_button.setEnabled(n > 0 and not running)
+        self.run_button.setText('Run extraction…' if n <= 1 else f'Run extraction ({n} files)…')
         self.act_cancel.setEnabled(running)
         self.act_open.setEnabled(not running)
         self.recent_menu.setEnabled(not running)
         self.act_export.setEnabled(self.result is not None and len(self.result['lines']) > 0)
         self.params_panel.set_locked(running)
+        self.files.set_locked(running)
+        self.export_separately.setEnabled(not running and n > 1)
 
     # ============================================================ settings
     def _restore_settings(self):
@@ -253,6 +278,8 @@ class MainWindow(QMainWindow):
         except (TypeError, ValueError):
             style = {}
         self.style_panel.set_style(merge_style(style), emit=True)
+        self.export_separately.setChecked(self.settings.value('export_separately', 'true') in
+                                          (True, 'true'))
         self._refresh_recent()
 
     def _save_settings(self):
@@ -260,6 +287,7 @@ class MainWindow(QMainWindow):
         self.settings.setValue('state', self.saveState())
         self.settings.setValue('params', self.params_panel.params().to_dict())
         self.settings.setValue('style', json.dumps(self.style_panel.current_style()))
+        self.settings.setValue('export_separately', self.export_separately.isChecked())
 
     def _style_changed(self, style):
         self.map.apply_style(style)
@@ -282,46 +310,116 @@ class MainWindow(QMainWindow):
 
     # ================================================================ open
     def open_dialog(self):
-        path, _ = QFileDialog.getOpenFileName(self, 'Open DEM', self._last_dir(), RASTER_FILTER)
-        if path:
-            self.open_raster(path)
+        paths, _ = QFileDialog.getOpenFileNames(self, 'Open DEMs', self._last_dir(), RASTER_FILTER)
+        if paths:
+            self.add_files(paths)
 
     def open_raster(self, path):
+        """Add one file to the list and make it the active file."""
+        self.add_files([path], activate=os.path.abspath(path))
+
+    def add_files(self, paths, activate=None):
+        """Add files to the list (checked). The first new file (or `activate`) becomes active."""
         if self.runner.running:
             return
+        added, errors = [], []
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            raster = RasterInfo(path)
-        except Exception as e:
+            for path in paths:
+                path = os.path.abspath(path)
+                if path in self.rasters:
+                    continue
+                try:
+                    raster = RasterInfo(path)
+                except Exception as e:  # noqa: BLE001 - reported to the user
+                    errors.append((path, e))
+                    continue
+                self.rasters[path] = raster
+                self.files.add(path, f'{raster.width} × {raster.height}')
+                added.append(path)
+                self.log.log(f'Added {raster.path} ({raster.width} x {raster.height} px, '
+                             f'{raster.crs_label()})', 'ok')
+                if not raster.georeferenced:
+                    self.log.log(f'{raster.name} is not georeferenced: coordinates are pixels '
+                                 '(y = -row).', 'warn')
+        finally:
             QApplication.restoreOverrideCursor()
+        for path, e in errors:
             self.log.log(f'Could not open {path}: {e}', 'error')
-            QMessageBox.critical(self, 'Open DEM', f'Could not open\n{path}\n\n{e}')
-            return
-        QApplication.restoreOverrideCursor()
+        if errors:
+            QMessageBox.critical(self, 'Open DEM', 'Could not open\n\n' + '\n\n'.join(
+                f'{p}\n{e}' for p, e in errors))
+        if added:
+            self.settings.setValue('last_dir', os.path.dirname(added[-1]))
+            recent = added[::-1] + [f for f in self._recent() if f not in added]
+            self.settings.setValue('recent', recent[:MAX_RECENT])
+            self._refresh_recent()
+        target = activate if activate in self.rasters else (added[0] if added else None)
+        if target is not None:
+            self.files.set_checked(target, True)
+            if target == self.files.current():
+                self._activate(target)
+            else:
+                self.files.set_current(target)
+            self.tabs.setCurrentWidget(self.map)
+        self._update_actions()
 
+    def _activate(self, path):
+        """Show the file in the Raster box, tile grid and preview; show its result if it has one."""
+        raster = self.rasters.get(path) if path else None
         self.raster = raster
-        self.result = None
         self._shown_key = None
-        self.results.clear()
         self.preview.clear()
-        self.settings.setValue('last_dir', os.path.dirname(raster.path))
-        recent = [raster.path] + [f for f in self._recent() if f != raster.path]
-        self.settings.setValue('recent', recent[:MAX_RECENT])
-        self._refresh_recent()
-
+        stored = self.file_results.get(path) if path else None
+        self.result = stored['res'] if stored else None
+        self.out_path = stored['out_path'] if stored else None
+        if stored:
+            self.results.set_result(stored['res'], raster, stored['params'], stored['out_path'])
+        else:
+            self.results.clear()
+        if raster is None:
+            for lab in self.info_labels.values():
+                lab.setText('–')
+            self.tiles, self.tile = [], None
+            self.map.set_raster(None)
+            self.preview.set_tiles([])
+            self._update_actions()
+            self._update_stale()
+            return
         for k, v in raster.summary().items():
             self.info_labels[k].setText(v)
         self.map.set_raster(raster)
-        self._topo_range('auto')
+        if len(self.rasters) == 1 or not self.files.checked_paths():
+            self._topo_range('auto')
         self._update_tiles(keep_center=False)
-        self.tabs.setCurrentWidget(self.map)
-        self.log.log(f'Opened {raster.path} ({raster.width} x {raster.height} px, '
-                     f'{raster.crs_label()})', 'ok')
-        if not raster.georeferenced:
-            self.log.log('Image is not georeferenced: coordinates are pixels (y = -row).', 'warn')
         self._update_actions()
         # no extraction on load: the user starts the first preview (or turns on Auto preview)
         self._update_stale()
+
+    def _checked_changed(self):
+        checked = [self.rasters[p] for p in self.files.checked_paths() if p in self.rasters]
+        self.map.set_rasters(checked)
+        crs = {r.crs_label() for r in checked}
+        if len(crs) > 1:
+            self.log.log('The checked files have different coordinate systems ('
+                         + ', '.join(sorted(crs)) + '); they do not line up on the map and '
+                         'cannot be merged into one shapefile.', 'warn')
+        self._show_result_lines()
+        self._update_actions()
+
+    def _file_removed(self, path):
+        self.rasters.pop(path, None)
+        self.file_results.pop(path, None)
+
+    def _show_result_lines(self):
+        """Extracted lineaments of every checked file that has a result."""
+        import pandas as pd
+        parts = [self.file_results[p]['res']['lines'] for p in self.files.checked_paths()
+                 if p in self.file_results and len(self.file_results[p]['res']['lines'])]
+        if parts:
+            self.map.set_lines(pd.concat(parts, ignore_index=True))
+        else:
+            self.map.clear_lines()
 
     def _topo_range(self, mode):
         """Elevation palette range from the DEM: 'auto' = 2-98 %, 'full' = min-max."""
@@ -337,6 +435,8 @@ class MainWindow(QMainWindow):
 
     # =============================================================== tiles
     def _update_tiles(self, keep_center=True):
+        if self.raster is None:
+            return
         size = self.params_panel.params().split_size
         center = None
         if keep_center and self.tile is not None:
@@ -484,40 +584,108 @@ class MainWindow(QMainWindow):
 
     # =============================================================== run
     def run_extraction(self):
-        if self.raster is None or self.runner.running:
+        """Extract the lineaments of every checked file."""
+        if self.runner.running:
             return
-        stem = os.path.splitext(self.raster.name)[0]
-        default = os.path.join(os.path.dirname(self.raster.path), f'{stem}_lineaments.shp')
-        path, _ = QFileDialog.getSaveFileName(self, 'Save lineaments as', default,
-                                              'Shapefile (*.shp)')
-        if not path:
+        paths = [p for p in self.files.checked_paths() if p in self.rasters]
+        if not paths:
             return
-        if not path.lower().endswith('.shp'):
-            path += '.shp'
         params = self.params_panel.params()
-        keep_dir = None
+        separate = len(paths) == 1 or self.export_separately.isChecked()
+        jobs, merged_out, merged_crs = [], None, None
+
+        if len(paths) == 1:
+            r = self.rasters[paths[0]]
+            stem = os.path.splitext(r.name)[0]
+            default = os.path.join(os.path.dirname(r.path), f'{stem}_lineaments.shp')
+            path, _ = QFileDialog.getSaveFileName(self, 'Save lineaments as', default,
+                                                  'Shapefile (*.shp)')
+            if not path:
+                return
+            if not path.lower().endswith('.shp'):
+                path += '.shp'
+            jobs.append(dict(src=r.path, out_path=path, crs_wkt=r.crs_wkt))
+        elif separate:
+            folder = QFileDialog.getExistingDirectory(
+                self, f'Folder for the {len(paths)} shapefiles', os.path.dirname(paths[0]))
+            if not folder:
+                return
+            for p in paths:
+                r = self.rasters[p]
+                out = os.path.join(folder, f'{os.path.splitext(r.name)[0]}_lineaments.shp')
+                jobs.append(dict(src=r.path, out_path=out, crs_wkt=r.crs_wkt))
+            outs = [j['out_path'] for j in jobs]
+            if len(set(o.lower() for o in outs)) < len(outs):
+                QMessageBox.warning(self, 'Run extraction', 'Two checked files have the same name, '
+                                    'so their shapefiles would overwrite each other. Rename one or '
+                                    'uncheck it.')
+                return
+            exist = [o for o in outs if os.path.exists(o)]
+            if exist and QMessageBox.question(
+                    self, 'Run extraction', f'{len(exist)} shapefile(s) already exist in\n{folder}'
+                    '\n\nOverwrite them?') != QMessageBox.Yes:
+                return
+        else:
+            crs = {self.rasters[p].crs_label() for p in paths}
+            if len(crs) > 1:
+                QMessageBox.warning(self, 'Run extraction', 'The checked files have different '
+                                    'coordinate systems (' + ', '.join(sorted(crs)) + ').\n\n'
+                                    'Tick "Export SHP file separately", or check only files with '
+                                    'the same coordinate system.')
+                return
+            default = os.path.join(os.path.dirname(paths[0]), 'merged_lineaments.shp')
+            merged_out, _ = QFileDialog.getSaveFileName(self, 'Save the merged lineaments as',
+                                                        default, 'Shapefile (*.shp)')
+            if not merged_out:
+                return
+            if not merged_out.lower().endswith('.shp'):
+                merged_out += '.shp'
+            merged_crs = self.rasters[paths[0]].crs_wkt
+            for p in paths:
+                jobs.append(dict(src=p, out_path=None, crs_wkt=self.rasters[p].crs_wkt))
+
         if params.keep_intermediate:
-            keep_dir = os.path.splitext(path)[0] + '_intermediate'
-            if os.path.isdir(keep_dir) and os.listdir(keep_dir):
+            for j in jobs:
+                stem = os.path.splitext(os.path.basename(j['src']))[0]
+                j['keep_dir'] = (os.path.splitext(j['out_path'])[0] + '_intermediate' if j['out_path']
+                                 else os.path.join(os.path.splitext(merged_out)[0] + '_intermediate',
+                                                   stem))
+            busy = [j['keep_dir'] for j in jobs if os.path.isdir(j['keep_dir'])
+                    and os.listdir(j['keep_dir'])]
+            if busy:
                 QMessageBox.warning(self, 'Run extraction',
-                                    f'The folder for intermediate files is not empty:\n{keep_dir}'
-                                    '\n\nChoose another output name or empty the folder.')
+                                    'The folder for intermediate files is not empty:\n'
+                                    + '\n'.join(busy) + '\n\nChoose another output name or empty '
+                                    'the folder.')
                 return
 
-        self.out_path = path
         self.result = None
+        self.out_path = jobs[0]['out_path'] or merged_out
+        for p in paths:
+            self.file_results.pop(p, None)
         self.map.clear_lines()
         self.results.clear()
         self._run_started = time.perf_counter()
+        self._run_jobs = jobs
+        self._run_params = params
+        self._run_merged = merged_out
         self.progress.setRange(0, 0)
         self.progress.setVisible(True)
         self.eta_label.setText('')
         self.status_label.setText('Running…')
-        self.log.log(f'Run started: {self.raster.path} → {path}\n'
-                     + params.to_python(self.raster.path, path), 'ok')
-        self._run_params = params
-        self.runner.start(self.raster.path, params.to_dict(), path, self.raster.crs_wkt, keep_dir)
+        target = merged_out or (jobs[0]['out_path'] if len(jobs) == 1
+                                else os.path.dirname(jobs[0]['out_path']))
+        self.log.log(f'Run started: {len(jobs)} file(s) → {target}\n'
+                     + params.to_python(jobs[0]['src'], jobs[0]['out_path'] or merged_out), 'ok')
+        self.runner.start_batch(jobs, params.to_dict(), merged_out, merged_crs)
         self._update_actions()
+
+    def _run_file_started(self, i, n, path):
+        self._file_index, self._file_count = i, n
+        self._file_started = time.perf_counter()
+        if n > 1:
+            self.log.log(f'File {i + 1} of {n}: {path}', 'ok')
+            self.status_label.setText(f'Running file {i + 1} of {n}: {os.path.basename(path)}')
 
     def cancel_run(self):
         if self.runner.running:
@@ -534,32 +702,74 @@ class MainWindow(QMainWindow):
             elif tile_result['error']:
                 self.log.log(f"Tile {tile_result['tile']}: {tile_result['error']}", 'warn')
         if done:
+            n = getattr(self, '_file_count', 1)
+            i = getattr(self, '_file_index', 0)
             el = time.perf_counter() - self._run_started
-            eta = el / done * (total - done)
+            file_el = time.perf_counter() - getattr(self, '_file_started', self._run_started)
+            # remaining tiles of this file, plus the other files at the average time per file
+            eta = file_el / done * (total - done)
+            if n > 1:
+                per_file = (el - file_el) / i if i else file_el / done * total
+                eta += per_file * (n - i - 1)
             self.eta_label.setText(f'{_fmt(el)} elapsed, ETA {_fmt(eta)}')
 
-    def _run_finished(self, res):
+    def _run_finished(self, batch):
         self.progress.setVisible(False)
         self.eta_label.setText('')
-        self.result = res
-        lines = res['lines']
-        params_file = os.path.splitext(self.out_path)[0] + '_params.json'
-        try:
-            self._run_params.save(params_file)
-        except OSError as e:
-            self.log.log(f'Could not write {params_file}: {e}', 'warn')
-        failed = [t for t in res['tiles'] if not t['ok']]
-        self.log.log(f"Run finished: {len(lines)} lineaments, {len(res['tiles'])} tiles"
-                     f"{f', {len(failed)} failed' if failed else ''}, {res['seconds']:.1f} s. "
-                     f'Parameters saved to {params_file}', 'warn' if failed else 'ok')
-        if res.get('workdir'):
-            self.log.log(f"Intermediate files kept in {res['workdir']}")
-        self.status_label.setText(f'{len(lines)} lineaments extracted')
-        self.map.set_lines(lines)
-        self.results.set_result(res, self.raster, self._run_params, self.out_path)
+        params = self._run_params
+        merged = batch.get('merged_out')
+        ok = [f for f in batch['files'] if f['ok']]
+        bad = [f for f in batch['files'] if not f['ok']]
+
+        param_files = ({os.path.splitext(merged)[0] + '_params.json'} if merged else
+                       {os.path.splitext(f['out_path'])[0] + '_params.json' for f in ok})
+        for pf in sorted(param_files):
+            try:
+                params.save(pf)
+            except OSError as e:
+                self.log.log(f'Could not write {pf}: {e}', 'warn')
+
+        total = 0
+        for f in ok:
+            out = merged or f['out_path']
+            self.file_results[f['src']] = dict(res=f, out_path=out, params=params)
+            failed = [t for t in f['tiles'] if not t['ok']]
+            total += len(f['lines'])
+            self.log.log(f"{os.path.basename(f['src'])}: {len(f['lines'])} lineaments, "
+                         f"{len(f['tiles'])} tiles{f', {len(failed)} failed' if failed else ''}, "
+                         f"{f['seconds']:.1f} s" + ('' if merged else f" → {out}"),
+                         'warn' if failed else 'ok')
+            if f.get('workdir'):
+                self.log.log(f"Intermediate files kept in {f['workdir']}")
+        for f in bad:
+            self.log.log(f"{os.path.basename(f['src'])} failed:\n{f['error']}", 'error')
+        self.log.log(f"Run finished: {total} lineaments from {len(ok)} of {len(batch['files'])} "
+                     f"file(s), {batch['seconds']:.1f} s. Parameters saved to "
+                     + ', '.join(sorted(param_files)), 'warn' if bad else 'ok')
+        self.status_label.setText(f'{total} lineaments extracted'
+                                  + (f' from {len(ok)} files' if len(batch['files']) > 1 else ''))
+
+        # show the active file's result (or the first file of the run)
+        if self.raster is not None and self.raster.path in self.file_results:
+            self._activate_result(self.raster.path)
+        elif ok:
+            self.files.set_current(ok[0]['src'])
+        self._show_result_lines()
         self.tabs.setCurrentWidget(self.results)
         self._update_actions()
+        if bad:
+            QMessageBox.warning(self, 'Run extraction', f'{len(bad)} of {len(batch["files"])} '
+                                'file(s) failed:\n\n' + '\n'.join(os.path.basename(f['src'])
+                                                                  for f in bad)
+                                + '\n\nSee the log for details.')
         QApplication.alert(self)
+
+    def _activate_result(self, path):
+        stored = self.file_results[path]
+        self.result = stored['res']
+        self.out_path = stored['out_path']
+        self.results.set_result(stored['res'], self.rasters[path], stored['params'],
+                                stored['out_path'])
 
     def _run_failed(self, error):
         self.progress.setVisible(False)
@@ -580,11 +790,18 @@ class MainWindow(QMainWindow):
     def export_csv(self):
         if not self.result or len(self.result['lines']) == 0:
             return
-        default = os.path.splitext(self.out_path or 'lineaments.shp')[0] + '.csv'
+        default = os.path.splitext(self.out_path or 'lineaments.shp')[0]
+        if self.raster is not None and self._run_merged_for(self.raster.path):
+            default += '_' + os.path.splitext(self.raster.name)[0]   # merged run: one CSV per file
+        default += '.csv'
         path, _ = QFileDialog.getSaveFileName(self, 'Export CSV', default, 'CSV (*.csv)')
         if path:
             self.result['lines'].to_csv(path, index=False)
             self.log.log(f'Exported {len(self.result["lines"])} lineaments to {path}', 'ok')
+
+    def _run_merged_for(self, path):
+        stored = self.file_results.get(path)
+        return bool(stored and stored['out_path'] and stored['res'].get('out_path') is None)
 
     # ============================================================== misc
     def show_help(self):
@@ -616,12 +833,14 @@ class MainWindow(QMainWindow):
 
     def dragEnterEvent(self, e):
         urls = e.mimeData().urls()
-        if (urls and urls[0].isLocalFile() and urls[0].toLocalFile().lower().endswith(RASTER_EXT)
+        if (any(u.isLocalFile() and u.toLocalFile().lower().endswith(RASTER_EXT) for u in urls)
                 and not self.runner.running):
             e.acceptProposedAction()
 
     def dropEvent(self, e):
-        self.open_raster(e.mimeData().urls()[0].toLocalFile())
+        paths = [u.toLocalFile() for u in e.mimeData().urls()
+                 if u.isLocalFile() and u.toLocalFile().lower().endswith(RASTER_EXT)]
+        self.add_files(paths)
 
     def closeEvent(self, e):
         if self.runner.running:

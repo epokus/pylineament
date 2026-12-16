@@ -1,6 +1,7 @@
 """Background execution: tile preview in a persistent worker process, full extraction in a pool."""
 
 import multiprocessing
+import os
 import shutil
 import tempfile
 import threading
@@ -95,9 +96,14 @@ class PreviewRunner(QObject):
 
 
 class ExtractionRunner(QObject):
-    """Runs pipeline.run_extraction on a driver thread and reports through Qt signals."""
+    """Runs pipeline.run_extraction on a driver thread and reports through Qt signals.
+
+    start() runs one file; start_batch() runs several files one after another (one shapefile per
+    file, or all lines merged into one shapefile).
+    """
 
     stage = pyqtSignal(str)
+    file_started = pyqtSignal(int, int, str)      # index, number of files, path
     progress = pyqtSignal(int, int, object)
     finished = pyqtSignal(object)
     failed = pyqtSignal(str)
@@ -131,6 +137,60 @@ class ExtractionRunner(QObject):
             self.failed.emit(traceback.format_exc())
         else:
             self.finished.emit(res)
+
+    def start_batch(self, jobs, params, merged_out=None, merged_crs=None):
+        """jobs: list of dict(src, out_path, crs_wkt, keep_dir). With merged_out, the per-file
+        out_path is ignored and the lines of all files are written to merged_out (with a 'source'
+        column). finished emits dict(batch=True, files=[...], merged_out, seconds)."""
+        if self.running:
+            raise RuntimeError('an extraction is already running')
+        self._cancel.clear()
+        self._thread = threading.Thread(target=self._run_batch, daemon=True,
+                                        args=(list(jobs), dict(params), merged_out, merged_crs))
+        self._thread.start()
+
+    def _run_batch(self, jobs, params, merged_out, merged_crs):
+        import time
+        t0 = time.perf_counter()
+        files = []
+        try:
+            for i, job in enumerate(jobs):
+                if self._cancel.is_set():
+                    raise pipeline.Cancelled()
+                self.file_started.emit(i, len(jobs), job['src'])
+                out = None if merged_out else job['out_path']
+                try:
+                    res = pipeline.run_extraction(
+                        job['src'], params, out, job.get('crs_wkt'), job.get('keep_dir'),
+                        progress=lambda d, t, r: self.progress.emit(d, t, r),
+                        cancel=self._cancel, log=self.stage.emit)
+                except pipeline.Cancelled:
+                    raise
+                except Exception:
+                    files.append(dict(src=job['src'], ok=False, error=traceback.format_exc(),
+                                      out_path=out))
+                    self.stage.emit(f"Failed: {job['src']}\n{traceback.format_exc()}")
+                    continue
+                files.append(dict(res, src=job['src'], ok=True, error='', out_path=out))
+            if merged_out:
+                import pandas as pd
+                parts = []
+                for f in files:
+                    if f['ok'] and len(f['lines']):
+                        part = f['lines'].copy()
+                        part['source'] = os.path.basename(f['src'])
+                        parts.append(part)
+                lines = (pd.concat(parts, ignore_index=True) if parts
+                         else pd.DataFrame(columns=pipeline.LINE_COLUMNS + ['source']))
+                pipeline.write_shapefile(lines, merged_out, merged_crs)
+                self.stage.emit(f'Wrote {len(lines)} lineaments of {len(parts)} file(s) to {merged_out}')
+        except pipeline.Cancelled:
+            self.cancelled.emit()
+        except Exception:
+            self.failed.emit(traceback.format_exc())
+        else:
+            self.finished.emit(dict(batch=True, files=files, merged_out=merged_out,
+                                    seconds=time.perf_counter() - t0))
 
     def cancel(self):
         self._cancel.set()

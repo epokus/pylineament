@@ -1,7 +1,8 @@
 """Screenshots for the GUI's "How to use" page (pylineament/gui/help/*.jpg).
 
-Runs the real GUI offscreen on the example DEM: opens it, previews one tile, runs the full extraction
-into a temporary folder and grabs the window at each step. Numbered markers are drawn on the first
+Runs the real GUI offscreen on the example DEM, split into a north and a south half so the file list
+shows two files: opens both, previews one tile, runs the extraction of both into a temporary folder
+and grabs the window at each step. Numbered markers are drawn on the first
 screenshot; the help text refers to them.
 
     python tools/make_help_screenshots.py
@@ -24,7 +25,7 @@ from pylineament.gui.main_window import MainWindow  # noqa: E402
 
 OUT = os.path.join(ROOT, 'pylineament', 'gui', 'help')
 DEM = os.path.join(ROOT, 'example', 'e_kal_crop2.tif')
-SIZE = (1400, 860)
+SIZE = (1400, 1000)
 
 
 def wait(signal=None, until=None, timeout=600):
@@ -77,6 +78,23 @@ def annotate(img, marks):
     return img
 
 
+def split_dem(src, folder):
+    """Write the north and south halves of src (overlapping a little) into folder."""
+    import rasterio
+    stem = os.path.splitext(os.path.basename(src))[0]
+    out = []
+    with rasterio.open(src) as ds:
+        h = ds.height // 2
+        for name, row, rows in (('north', 0, h + 20), ('south', h - 20, ds.height - h + 20)):
+            win = rasterio.windows.Window(0, row, ds.width, rows)
+            profile = ds.profile | dict(height=rows, transform=ds.window_transform(win))
+            path = os.path.join(folder, f'{stem}_{name}.tif')
+            with rasterio.open(path, 'w', **profile) as dst:
+                dst.write(ds.read(1, window=win), 1)
+            out.append(path)
+    return out
+
+
 def save(img, path):
     img.save(path, quality=85)
 
@@ -85,8 +103,7 @@ def main():
     app = QApplication(sys.argv)
     app.setStyle('Fusion')
     tmp = tempfile.mkdtemp()
-    dem = os.path.join(tmp, os.path.basename(DEM))
-    shutil.copy(DEM, dem)
+    dems = split_dem(DEM, tmp)
     os.makedirs(OUT, exist_ok=True)
 
     win = MainWindow(settings=QSettings(os.path.join(tmp, 'settings.ini'), QSettings.IniFormat))
@@ -102,23 +119,29 @@ def main():
         log(msg, level)
     win.log.log = neutral_log
     win.show()
-    win.open_raster(dem)
+    QFileDialog.getOpenFileNames = staticmethod(lambda *a, **k: (dems, ''))
+    win.open_dialog()
+    win.files.set_current(dems[0])
     settle()
 
     # 1. main window, numbered
     tb = win.findChild(QToolBar, 'main_toolbar')
     help_btn = tb.widgetForAction(win.act_help)
+    view = rect_in(win, win.side_tabs.currentWidget().viewport())
+    run = rect_in(win, win.export_separately).united(rect_in(win, win.run_button)).intersected(view)
+    if run.height() < 20:  # not in view: mark the toolbar button instead
+        run = rect_in(win, tb.widgetForAction(win.act_run))
     marks = [
         (1, rect_in(win, tb.widgetForAction(win.act_open))),
-        (2, rect_in(win, win.info_box)),
-        (3, rect_in(win, win.params_panel).intersected(rect_in(win, win.side_tabs.currentWidget().viewport()))),
-        (4, rect_in(win, tb.widgetForAction(win.act_run))),
-        (5, rect_in(win, win.tabs.tabBar())),
-        (6, rect_in(win, win.map)),
-        (7, rect_in(win, win.log_dock)),
-        (8, rect_in(win, help_btn)),
+        (2, rect_in(win, win.files_box)),
+        (3, rect_in(win, win.info_box)),
+        (4, rect_in(win, win.params_panel).intersected(view)),
+        (5, run),
+        (6, rect_in(win, win.tabs.tabBar())),
+        (7, rect_in(win, win.map).adjusted(0, win.tabs.tabBar().height() + 4, 0, 0)),
+        (8, rect_in(win, win.log_dock)),
+        (9, rect_in(win, help_btn)),
     ]
-    marks[5] = (6, marks[5][1].adjusted(0, win.tabs.tabBar().height() + 4, 0, 0))
     save(annotate(win.grab(), marks), os.path.join(OUT, '01_main_window.jpg'))
 
     # 2. tile preview
@@ -130,10 +153,10 @@ def main():
     settle()
     save(win.grab(rect_in(win, win.tabs)), os.path.join(OUT, '02_tile_preview.jpg'))
 
-    # 3. full run -> results with scaling statistics
-    out = os.path.join(tmp, 'out', 'lineaments.shp')
-    os.makedirs(os.path.dirname(out))
-    QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (out, ''))
+    # 3. full run of both files (one shapefile each) -> results with scaling statistics
+    out = os.path.join(tmp, 'out')
+    os.makedirs(out)
+    QFileDialog.getExistingDirectory = staticmethod(lambda *a, **k: out)
     win.run_extraction()
     wait(win.runner.finished)
     wait(until=lambda: win.results._scaling is not None, timeout=120)

@@ -252,20 +252,23 @@ def merge_results(tmpdir):
 def write_shapefile(lines, path, crs_wkt=None):
     """Same schema and geometry as merge_lines_csv_to_shp, but with the raster's real CRS."""
     import fiona
-    schema = {'geometry': 'LineString',
-              'properties': [('quad', 'int'), ('group', 'int'), ('deg', 'float'),
-                             ('min_x', 'float'), ('max_x', 'float'), ('min_y', 'float'),
-                             ('max_y', 'float'), ('length', 'float')]}
+    props = [('quad', 'int'), ('group', 'int'), ('deg', 'float'), ('min_x', 'float'),
+             ('max_x', 'float'), ('min_y', 'float'), ('max_y', 'float'), ('length', 'float')]
+    has_source = 'source' in lines.columns      # merged output of several DEMs
+    if has_source:
+        props.append(('source', 'str:254'))
+    schema = {'geometry': 'LineString', 'properties': props}
     kw = {'crs_wkt': crs_wkt} if crs_wkt else {}
     with fiona.open(path, mode='w', driver='ESRI Shapefile', schema=schema, **kw) as shp:
         for r in lines.itertuples(index=False):
-            shp.write({
-                'geometry': {'type': 'LineString',
-                             'coordinates': [(r.min_x, r.min_y), (r.max_x, r.max_y)]},
-                'properties': {'quad': int(r.quad), 'group': int(r.group), 'deg': float(r.deg),
-                               'min_x': float(r.min_x), 'max_x': float(r.max_x),
-                               'min_y': float(r.min_y), 'max_y': float(r.max_y),
-                               'length': float(r.length)}})
+            p = {'quad': int(r.quad), 'group': int(r.group), 'deg': float(r.deg),
+                 'min_x': float(r.min_x), 'max_x': float(r.max_x),
+                 'min_y': float(r.min_y), 'max_y': float(r.max_y), 'length': float(r.length)}
+            if has_source:
+                p['source'] = str(r.source)
+            shp.write({'geometry': {'type': 'LineString',
+                                    'coordinates': [(r.min_x, r.min_y), (r.max_x, r.max_y)]},
+                       'properties': p})
 
 
 def run_extraction(src, params, out_path=None, crs_wkt=None, keep_dir=None,

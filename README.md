@@ -31,14 +31,16 @@ pylineament
 
 Run `pylineament` (or `python -m pylineament.gui`) to open the GUI:
 
-1. **Open** a DEM (GeoTIFF; JPEG/PNG also work in pixel coordinates). The *Overview* tab shows the
-   hillshade and the tile grid.
+1. **Open** one or more DEMs (GeoTIFF; JPEG/PNG also work in pixel coordinates). They appear in the
+   file list; checked files are shown on the map and processed, and the selected row is the active
+   file. The *Overview* tab shows the DEMs and the tile grid of the active file.
 2. **Click a tile** to preview it. The *Tile preview* tab shows the hillshade the algorithm sees,
    the edge points, fitted lines and final lines. The preview recomputes when a parameter changes,
    and a banner reminds you when it is out of date.
-3. **Run extraction** (Ctrl+R) to process all tiles in parallel and write a shapefile. Progress,
-   ETA and Cancel are in the status bar. The parameters are saved next to the shapefile as
-   `<name>_params.json`.
+3. **Run extraction** (Ctrl+R) to process all tiles of every checked DEM in parallel. With
+   *Export SHP file separately* (default) each DEM gives its own shapefile in a folder you choose;
+   unchecked, all lineaments go into one shapefile with a `source` column. Progress, ETA and Cancel
+   are in the status bar. The parameters are saved next to the shapefile as `<name>_params.json`.
 4. The *Results* tab shows counts, lengths, a rose diagram, a length histogram and scaling
    statistics: length exponents (cumulative, density, maximum likelihood), the box-counting and
    two-point correlation dimensions, and intensities P20/P21, each with a log-log plot. They are
@@ -52,8 +54,17 @@ and the Python API produce identical lineaments.
 
 A standalone executable (no Python needed) is built with PyInstaller:
 
+The installer (recommended: it starts in a few seconds) is built with PyInstaller and
+[Inno Setup 6](https://jrsoftware.org/isinfo.php):
+
 ```bash
 pip install -e .[dev] pyinstaller
+python tools/build_installer.py       # -> dist/pylineament-<version>-setup.exe
+```
+
+A single-file executable (slower to start, as it unpacks itself each time) is also possible:
+
+```bash
 pyinstaller pylineament.spec          # -> dist/pylineament-<version>.exe
 dist/pylineament-<version>.exe --self-test example/e_kal_crop2.tif selftest_out
 ```
@@ -137,7 +148,7 @@ Typical “automatic” lineament extraction tools are limited by:
 ## Citation
 If you use PyLineament in your research, please cite:
 Prasetya Kusumah, E. (2025). PyLineament: A Python Toolkit for Regional-Scale Lineament Extraction. 
-Version 1.1.0. https://github.com/epokus/pylineament
+Version 1.2.0. https://github.com/epokus/pylineament
 
 ## License
 This project is licensed under the MIT License — see the LICENSE
