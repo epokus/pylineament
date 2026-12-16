@@ -40,6 +40,7 @@ Run `pylineament` (or `python -m pylineament.gui`) to open the GUI:
    and a banner reminds you when it is out of date. The *Edge magnitude* and *Edge cut-off*
    backgrounds (overview and preview) follow the *Edge filter* and *Edge cut-off* parameters at
    once; *As imported* shows the file itself (e.g. the colours of a JPEG/PNG).
+   A legend on both maps explains the background and every visible layer.
 3. **Run extraction** (Ctrl+R) to process all tiles of every checked DEM in parallel. With
    *Export SHP file separately* (default) each DEM gives its own shapefile in a folder you choose;
    unchecked, all lineaments go into one shapefile with a `source` column. Progress, ETA and Cancel

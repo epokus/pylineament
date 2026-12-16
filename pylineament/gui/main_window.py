@@ -326,6 +326,7 @@ class MainWindow(QMainWindow):
         if self.runner.running:
             return
         added, errors = [], []
+        was_empty = not self.rasters
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             for path in paths:
@@ -365,6 +366,8 @@ class MainWindow(QMainWindow):
             else:
                 self.files.set_current(target)
             self.tabs.setCurrentWidget(self.map)
+        if was_empty and len(added) > 1:
+            self._topo_range('auto')   # palette range over all the files opened together
         self._update_actions()
 
     def _activate(self, path):
@@ -373,6 +376,7 @@ class MainWindow(QMainWindow):
         self.raster = raster
         self._shown_key = None
         self.preview.clear()
+        self.preview.unit = ' m' if raster is not None and raster.georeferenced else ''
         stored = self.file_results.get(path) if path else None
         self.result = stored['res'] if stored else None
         self.out_path = stored['out_path'] if stored else None
@@ -428,7 +432,9 @@ class MainWindow(QMainWindow):
         """Elevation palette range from the DEM: 'auto' = 2-98 %, 'full' = min-max."""
         if self.raster is None:
             return
-        v = self.raster.display[np.isfinite(self.raster.display)]
+        shown = [self.rasters[p] for p in self.files.checked_paths() if p in self.rasters]
+        arrays = [r.display for r in shown] or [self.raster.display]
+        v = np.concatenate([a[np.isfinite(a)] for a in arrays])
         if v.size == 0:
             return
         lo, hi = np.percentile(v, [2, 98]) if mode == 'auto' else (v.min(), v.max())

@@ -1,14 +1,15 @@
 import numpy as np
 import pyqtgraph as pg
-from PyQt5.QtCore import QRectF, Qt, pyqtSignal
+from PyQt5.QtCore import QRectF, pyqtSignal
 from PyQt5.QtGui import QFont
 from PyQt5.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from ..style import default_style
 from pylineament.pylineament import edge_magnitude, elevation_mask
 
-from .common import (MapPlot, colorize, display_hillshade, make_pen, palette_lut, palette_pixmap,
-                     limit_legend_html, path_item, rects_path, robust_levels, segments_path)
+from .common import (MapPlot, colorize, display_hillshade, make_pen, palette_lut,
+                     GREY_LUT, EDGE_NAMES, MapLegend, limit_text, path_item, rects_path,
+                     robust_levels, segments_path)
 
 BACKGROUNDS = ['Hillshade', 'Elevation', 'Elevation + hillshade', 'Edge magnitude',
                'Edge cut-off', 'As imported']
@@ -54,19 +55,11 @@ class MapView(QWidget):
         self.azimuth.setToolTip('Hillshade azimuth (altitude 0°) of the edge backgrounds')
         self.azimuth.currentIndexChanged.connect(self._draw_background)
         self.azimuth.setVisible(False)
-        self.legend_bar = QLabel()
-        self.legend_text = QLabel()
-        self.legend = QWidget()
-        ll = QHBoxLayout(self.legend)
-        ll.setContentsMargins(0, 0, 0, 0)
-        ll.addWidget(self.legend_bar)
-        ll.addWidget(self.legend_text)
-        self.legend.setVisible(False)
-        self.limit_legend = QLabel()
-        self.limit_legend.setTextFormat(Qt.RichText)
-        self.limit_legend.setToolTip('Elevation limit of the parameters: only the DEM within the '
-                                     'limit is shown, and only edge points within it are used.')
-        self.limit_legend.setVisible(False)
+        self.show_legend = QCheckBox('Legend')
+        self.show_legend.setChecked(True)
+        self.show_legend.setToolTip('Legend box in the top-right corner of the map (it is part '
+                                    'of screenshots and of View > Save image)')
+        self.show_legend.toggled.connect(self._update_legend)
         self.show_grid = QCheckBox('Tile grid')
         self.show_grid.setChecked(True)
         self.show_grid.toggled.connect(self._toggle_grid)
@@ -89,23 +82,19 @@ class MapView(QWidget):
         bar.addWidget(QLabel('Background'))
         bar.addWidget(self.background)
         bar.addWidget(self.azimuth)
-        bar.addWidget(self.legend)
         bar.addSpacing(12)
         bar.addWidget(self.show_grid)
         bar.addWidget(self.show_preview)
         bar.addWidget(self.show_lines)
+        bar.addWidget(self.show_legend)
         bar.addSpacing(12)
         bar.addWidget(self.stale)
         bar.addStretch()
         bar.addWidget(self.info)
 
         self.plot = MapPlot()
-        # legend box in the top-left corner of the map
-        self.limit_legend.setParent(self.plot)
-        self.limit_legend.setStyleSheet('QLabel { background: rgba(255, 255, 255, 225); '
-                                        'color: #202124; border: 1px solid #999; '
-                                        'border-radius: 3px; padding: 4px 6px; }')
-        self.limit_legend.move(8, 8)
+        self.legend = MapLegend(self.plot)
+        self.style_ = default_style()
         self.plot.clicked.connect(self.tile_clicked)
         self.plot.double_clicked.connect(self.tile_double_clicked)
         self.plot.hovered.connect(self.hovered)
@@ -231,7 +220,6 @@ class MapView(QWidget):
         mode = self.background.currentText()
         elevation = mode.startswith('Elevation')
         self.azimuth.setVisible(mode.startswith('Edge'))
-        self.legend.setVisible(elevation and bool(self.rasters))
         t = self._topo
         lut = palette_lut(t['palette'], t['reverse'])
         for r in self.rasters:
@@ -261,21 +249,57 @@ class MapView(QWidget):
             item.setLookupTable(None)
             item.setImage(np.ascontiguousarray(data[::-1]), autoLevels=False, levels=levels)
             item.setRect(QRectF(*r.map_rect()))
-        self._update_limit_legend()
-        if elevation and self.rasters:
-            unit = 'm' if self.rasters[0].georeferenced else ''
-            self.legend_bar.setPixmap(palette_pixmap(t['palette'], t['reverse'], 120, 12))
-            self.legend_text.setText(f"{t['vmin']:.6g} – {t['vmax']:.6g} {unit}")
+        self._update_legend()
         self.plot.viewport().update()
 
-    def _update_limit_legend(self):
-        on = self.elev_limit is not None and bool(self.rasters)
-        self.limit_legend.setVisible(on)
-        if on:
-            self.limit_legend.setText(limit_legend_html(self.elev_limit,
-                                                        self.rasters[0].georeferenced, box=True))
-            self.limit_legend.adjustSize()
-            self.limit_legend.raise_()
+    def _update_legend(self, *_):
+        """Legend box: background, elevation limit and the visible layers."""
+        if not self.show_legend.isChecked() or not (self.rasters or self.raster):
+            self.legend.hide()
+            return
+        self.legend.set_items(self.legend_items())
+        self.legend.show()
+
+    def legend_items(self):
+        items = []
+        mode = self.background.currentText()
+        first = (self.rasters or [self.raster])[0]
+        unit = ' m' if first is not None and first.georeferenced else ''
+        t = self._topo
+        method, cutoff = self.edge
+        name = EDGE_NAMES.get(method, method)
+        az = self.azimuth.currentData()
+        if mode.startswith('Elevation'):
+            items.append(('title', 'Elevation' + (' (hillshaded)' if 'hillshade' in mode else '')))
+            items.append(('gradient', palette_lut(t['palette'], t['reverse'], 120),
+                          f"{t['vmin']:.6g}", f"{t['vmax']:.6g}{unit}"))
+        elif mode == 'Hillshade':
+            items.append(('title', 'Hillshade (315°, 45°)'))
+            items.append(('gradient', GREY_LUT, 'shadow', 'lit'))
+        elif mode == 'Edge magnitude':
+            items.append(('title', f'{name} edge magnitude'))
+            items.append(('gradient', GREY_LUT, 'weak', 'strong'))
+            items.append(('text', f'hillshade azimuth {az}°, altitude 0°'))
+        elif mode == 'Edge cut-off':
+            items.append(('title', f'{name} edge cut-off'))
+            items.append(('fill', '#ffffff', f'edge pixel (magnitude > {cutoff:g})'))
+            items.append(('fill', '#000000', 'below the cut-off'))
+            items.append(('text', f'hillshade azimuth {az}°, altitude 0°'))
+        else:
+            items.append(('title', 'Image as imported'))
+        if self.elev_limit is not None:
+            items.append(('fill', '#202124', 'outside elevation limit '
+                          f'({limit_text(self.elev_limit, unit)}), not used'))
+        s = self.style_
+        if self.show_grid.isChecked() and not self.grid.path().isEmpty():
+            items.append(('box', s['grid'], 'tile grid'))
+        if not self.selected.path().isEmpty():
+            items.append(('box', s['selected'], 'selected tile'))
+        if self.show_preview.isChecked() and not self.preview_lines.path().isEmpty():
+            items.append(('line', s['preview_overview'], 'preview lines (selected tile)'))
+        if self.show_lines.isChecked() and not self.lines.path().isEmpty():
+            items.append(('line', s['result'], 'extracted lineaments'))
+        return items
 
     # ------------------------------------------------------------------- grid
     def set_tiles(self, tiles):
@@ -295,16 +319,19 @@ class MapView(QWidget):
                 self.plot.addItem(lab, ignoreBounds=True)
                 self._labels.append(lab)
         self.info.setText(f'{len(tiles)} tiles' if tiles else '')
+        self._update_legend()
 
     def _toggle_grid(self, on):
         self.grid.setVisible(on)
         for lab in self._labels:
             lab.setVisible(on)
+        self._update_legend()
         self.plot.viewport().update()
 
     def set_selected(self, tile):
         self.selected.setPath(rects_path([self.raster.tile_rect(tile)]
                                          if tile and self.raster is not None else []))
+        self._update_legend()
 
     # ------------------------------------------------------------------ lines
     def set_lines(self, lines):
@@ -313,6 +340,7 @@ class MapView(QWidget):
 
     def clear_lines(self):
         self.lines.setPath(segments_path([], [], [], []))
+        self._update_legend()
         self.plot.viewport().update()
 
     def set_preview_lines(self, lines):
@@ -321,6 +349,7 @@ class MapView(QWidget):
 
     def clear_preview_lines(self):
         self.preview_lines.setPath(segments_path([], [], [], []))
+        self._update_legend()
         self.plot.viewport().update()
 
     def set_preview_stale(self, stale):
@@ -329,10 +358,12 @@ class MapView(QWidget):
     def _update_visibility(self):
         self.lines.setVisible(self.show_lines.isChecked())
         self.preview_lines.setVisible(self.show_preview.isChecked())
+        self._update_legend()
         self.plot.viewport().update()
 
     # ------------------------------------------------------------------ style
     def apply_style(self, style):
+        self.style_ = style
         self.grid.setPen(make_pen(style['grid']))
         self.selected.setPen(make_pen(style['selected']))
         self.lines.setPen(make_pen(style['result']))
@@ -340,6 +371,7 @@ class MapView(QWidget):
         if style['topo'] != self._topo:
             self._topo = dict(style['topo'])
             self._draw_background()
+        self._update_legend()
         self.plot.viewport().update()
 
 

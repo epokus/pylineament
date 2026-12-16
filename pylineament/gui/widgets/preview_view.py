@@ -8,7 +8,8 @@ from pylineament.pylineament import edge_magnitude, elevation_mask
 
 from ..style import default_style, point_colors
 from .common import (MapPlot, colorize, display_hillshade, make_brush, make_pen, palette_lut,
-                     limit_legend_html, path_item, robust_levels, segments_path)
+                     EDGE_NAMES, GREY_LUT, MapLegend, limit_text, path_item, robust_levels,
+                     segments_path)
 
 AZIMUTHS = list(range(0, 360, 30))  # largest azimuth set (v1.0.1); one scatter layer each
 DEFAULT_AZIMUTHS = [0, 30, 60, 90, 120, 150]
@@ -85,6 +86,11 @@ class PreviewView(QWidget):
         bar.addWidget(self.only_az, 1, 2, 1, 2)
         bar.addWidget(self.show_raw, 1, 4)
         bar.addWidget(self.show_final, 1, 5)
+        self.show_legend = QCheckBox('Legend')
+        self.show_legend.setChecked(True)
+        self.show_legend.setToolTip('Legend box in the top-right corner of the plot')
+        self.show_legend.toggled.connect(self._update_legend)
+        bar.addWidget(self.show_legend, 1, 6)
         bar.setColumnStretch(10, 1)
 
         self.legend = QLabel()
@@ -111,6 +117,8 @@ class PreviewView(QWidget):
         self.stale_banner.setVisible(False)
 
         self.plot = MapPlot()
+        self.legend_box = MapLegend(self.plot)
+        self.unit = ' m'
         self.scatter = [pg.ScatterPlotItem(pen=None, pxMode=True) for _ in AZIMUTHS]
         for s in self.scatter:
             s.setZValue(1)
@@ -132,11 +140,7 @@ class PreviewView(QWidget):
         bottom = QHBoxLayout()
         bottom.addWidget(self.stats)
         bottom.addStretch()
-        self.limit_legend = QLabel()
-        self.limit_legend.setTextFormat(Qt.RichText)
-        self.limit_legend.setVisible(False)
-        bottom.addWidget(self.limit_legend)
-        bottom.addSpacing(12)
+        self.legend.setVisible(False)        # colours are in the legend box on the plot
         bottom.addWidget(self.legend)
         lay.addLayout(bottom)
         lay.addWidget(self.warning)
@@ -280,6 +284,8 @@ class PreviewView(QWidget):
             self.legend.setText('Azimuth colours: ' + ' '.join(
                 f'<span style="color:{c}">&#9632;</span>{a}°'
                 for a, c in zip(self._azimuths, colors)))
+        if hasattr(self, 'legend_box'):
+            self._update_legend()
         self._repaint()
 
     # ---------------------------------------------------------------- drawing
@@ -320,9 +326,7 @@ class PreviewView(QWidget):
                     levels = (0.0, 1.0)
             else:
                 levels = robust_levels(img)
-        self.limit_legend.setVisible(self.elev_limit is not None)
         if self.elev_limit is not None:
-            self.limit_legend.setText(limit_legend_html(self.elev_limit))
             mask = elevation_mask(dem, *self.elev_limit)   # outside the limit: transparent
             if img.ndim == 3:
                 img = img.copy()
@@ -331,6 +335,7 @@ class PreviewView(QWidget):
                 levels = levels or robust_levels(img)
                 img = np.where(mask, img, np.nan).astype('float32')
         self.plot.set_image(img, self._base['rect'], levels=levels, row0_south=south)
+        self._update_legend()
         self._repaint()
 
     def _build_layers(self):
@@ -365,7 +370,61 @@ class PreviewView(QWidget):
             s.setVisible(self.show_points.isChecked() and (not only or i == az))
         self.raw.setVisible(self.show_raw.isChecked())
         self.final.setVisible(self.show_final.isChecked())
+        self._update_legend()
         self._repaint()
+
+    def _update_legend(self, *_):
+        if not self.show_legend.isChecked() or self._base is None:
+            self.legend_box.hide()
+            return
+        self.legend_box.set_items(self.legend_items())
+        self.legend_box.show()
+
+    def legend_items(self):
+        """Background, elevation limit and the visible layers of the tile preview."""
+        items = []
+        mode = self.background.currentText()
+        az = self.azimuth.currentData()
+        method, cutoff = self.edge
+        name = EDGE_NAMES.get(method, method)
+        t = self.style_['topo']
+        if mode.startswith('Tile DEM'):
+            items.append(('title', 'Elevation' + (' (hillshaded)' if 'hillshade' in mode else '')))
+            items.append(('gradient', palette_lut(t['palette'], t['reverse'], 120),
+                          f"{t['vmin']:.6g}", f"{t['vmax']:.6g}{self.unit}"))
+        elif mode == 'Hillshade (algorithm)':
+            items.append(('title', f'Hillshade, azimuth {az}°, altitude 0°'))
+            items.append(('gradient', GREY_LUT, 'shadow', 'lit'))
+        elif mode == 'Edge magnitude':
+            items.append(('title', f'{name} edge magnitude, azimuth {az}°'))
+            items.append(('gradient', GREY_LUT, 'weak', 'strong'))
+        else:
+            items.append(('title', f'{name} edge cut-off, azimuth {az}°'))
+            items.append(('fill', '#ffffff', f'edge pixel (magnitude > {cutoff:g})'))
+            items.append(('fill', '#000000', 'below the cut-off'))
+        if self.elev_limit is not None:
+            items.append(('fill', '#202124', 'outside elevation limit '
+                          f'({limit_text(self.elev_limit, self.unit)}), not used'))
+        if self.result is not None:
+            p = self.style_['points']
+            if self.show_points.isChecked():
+                colors = point_colors(p)
+                if p['mode'] == 'single':
+                    items.append(('dots', [(p['color'], 'edge points')], p['symbol']))
+                else:
+                    pairs = list(zip(colors, self._azimuths))
+                    if self.only_az.isChecked():
+                        i = self.azimuth.currentIndex()
+                        pairs = pairs[i:i + 1]
+                    items.append(('text', 'edge points by hillshade azimuth:'))
+                    items.append(('dots', [(c, f'{a}°') for c, a in pairs], p['symbol']))
+            if self.show_raw.isChecked():
+                items.append(('line', self.style_['fitted'], 'fitted lines (one per cluster)'))
+            if self.show_final.isChecked():
+                items.append(('line', self.style_['final'], 'final lines'))
+        else:
+            items.append(('text', 'no preview yet: press Preview (F5)'))
+        return items
 
     def _repaint(self):
         # full repaint: partial updates of large cosmetic-pen paths can be skipped by Qt

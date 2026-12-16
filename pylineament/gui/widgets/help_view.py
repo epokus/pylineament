@@ -167,7 +167,9 @@ row to see its results.</p>
 <p>The whole DEM as a hillshade, an elevation map, or an elevation map shaded by the hillshade
 (<i>Elevation + hillshade</i>, the default), the tile grid (the selected tile is outlined),
 the <b>preview lines</b> of the last previewed tile and the <b>extracted lineaments</b> of the
-last full run. Each layer has a checkbox above the map. The edge backgrounds show the
+last full run. Each layer has a checkbox above the map. The <b>legend</b> in the top-right corner
+explains the background (colour bar and range, or what the edge pixels are), the elevation limit
+and every visible layer; it is part of screenshots. Uncheck <i>Legend</i> to hide it. The edge backgrounds show the
 hillshade of one azimuth through the <i>Edge filter</i> (<i>Edge magnitude</i>) and the pixels above
 the <i>Edge cut-off</i> (<i>Edge cut-off</i>); they follow the parameters at once, so you can set the
 cut-off while looking at the whole DEM (for a large DEM they are computed on a reduced image; the
@@ -193,7 +195,9 @@ elevation and tile under the cursor.</p>
  <li><b>Fitted lines</b>: one straight line per cluster.</li>
  <li><b>Final lines</b>: after merging and simplification. These are what the full run writes.</li>
 </ul>
-<p>The line under the map gives the number of points, clusters and lines, and the compute time.
+<p>The legend in the top-right corner explains the background, the elevation limit, the colours of
+the edge points (by azimuth) and the line layers that are shown.
+The line under the map gives the number of points, clusters and lines, and the compute time.
 The preview of a tile is identical to what the full extraction produces for that tile.</p>
 <h3>Results</h3>
 {_img('03_results.jpg', w, 'Results tab: summary, rose diagram, length histogram and scaling '

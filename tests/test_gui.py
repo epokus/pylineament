@@ -327,17 +327,23 @@ def test_open_does_not_extract(qtbot, win, dem_path):
     assert not win.preview_runner.busy
 
 
-def test_banner_names_other_tile(qtbot, win, dem_path, preview_result):
-    loaded(win, dem_path, preview_result)               # preview of tile 0 of the small DEM
-    shown = win.preview.result
-    win.preview.tile.setCurrentIndex(4)
+def test_banner_names_other_tile(qtbot, win, dem_path, tmp_path):
+    from pylineament.gui import pipeline
+    win.preview.auto.setChecked(False)
+    win.open_raster(dem_path)
+    first = win.tile
+    res = pipeline.preview_tile(dem_path, first, win.params_panel.params().to_dict(),
+                                str(tmp_path))
+    win._preview_done(0, res)
+    assert win.preview.result is res and len(win.tiles) > 4
+    other = next(t for t in win.tiles if t != first)
+    win.preview.tile.setCurrentIndex(win.preview.tile.findData(other.n))
     # the tile is shown at once, without the lines of the other tile
-    assert win.preview.result is None and win.preview._base['tile'] == win.tiles[4]
+    assert win.preview.result is None and win.preview._base['tile'] == other
     assert win.preview.plot.image.image is not None
     assert 'No preview yet' in win.preview.stale_text.text()
-    win.preview.tile.setCurrentIndex(0)                  # back: the stored preview is shown again
-    assert win.preview.result is shown
-
+    win.preview.tile.setCurrentIndex(win.preview.tile.findData(first.n))
+    assert win.preview.result is res                     # back: the stored preview is shown again
 
 def test_topography_range_and_palette(qtbot, win, dem_path):
     import numpy as np
@@ -347,7 +353,8 @@ def test_topography_range_and_palette(qtbot, win, dem_path):
     lo, hi = np.percentile(v, [2, 98])
     assert abs(t['vmin'] - lo) < 0.01 and abs(t['vmax'] - hi) < 0.01
     m = win.map
-    assert m.background.currentText() == 'Elevation + hillshade' and m.legend.isVisible()
+    assert m.background.currentText() == 'Elevation + hillshade' and m.legend.isVisibleTo(m)
+    assert m.legend_items()[1][0] == 'gradient'
     img1 = m._images[win.raster.path].image.copy()
     assert img1.ndim == 3 and img1.shape[2] == 4
     sp = win.style_panel
@@ -367,7 +374,7 @@ def test_topography_range_and_palette(qtbot, win, dem_path):
     m.background.setCurrentText('Elevation')
     assert np.array_equal(m._images[win.raster.path].image, shaded0)
     m.background.setCurrentText('Hillshade')
-    assert m._images[win.raster.path].image.ndim == 2 and not m.legend.isVisible()
+    assert m._images[win.raster.path].image.ndim == 2 and m.legend_items()[0] == ('title', 'Hillshade (315°, 45°)')
 
 
 def test_preview_dem_backgrounds(qtbot, win, small_dem_path, preview_result):
@@ -551,7 +558,7 @@ def test_elevation_limit(qtbot, win, dem_path):
     p = pp.params()
     assert p.elev_limit and p.elev_bottom == 10 and p.elev_top is None   # v1.2 rule by default
     assert p.tile_kwargs()['elev_min'] == 10 and p.tile_kwargs()['elev_max'] is None
-    assert m.limit_legend.isVisibleTo(m) and 'above 10' in m.limit_legend.text()
+    assert 'above 10' in _legend(m)
     pp.elev_top.setText('500')
     pp.elev_top.editingFinished.emit()
     p = pp.params()
@@ -560,14 +567,14 @@ def test_elevation_limit(qtbot, win, dem_path):
     hidden = img[..., 3] == 0
     expect = (win.raster.display > 500)[::-1]
     assert hidden[expect].all() and hidden.mean() > 0.05
-    assert '10 – 500' in m.limit_legend.text()
+    assert '10 – 500' in _legend(m)
     pp.elev_bottom.setText('600')                        # bottom above top: refused
     pp.elev_bottom.editingFinished.emit()
     assert pp.elev_bottom.text() == '10' and pp.params().elev_bottom == 10
     pp.elev_limit.setChecked(False)                      # off: no limit, whole DEM shown
     p = pp.params()
     assert p.elev_range() == (None, None) and m.elev_limit is None
-    assert not pp.elev_top.isEnabled() and not m.limit_legend.isVisibleTo(m)
+    assert not pp.elev_top.isEnabled() and 'elevation limit' not in _legend(m)
     assert (m._images[win.raster.path].image[..., 3] > 0).all()
     q = Params.from_dict(p.to_dict())
     assert q == p
@@ -591,3 +598,26 @@ def test_library_elevation_limit(dem_path):
     for d in cut:
         assert (d['elev'] <= top).all()
     assert sum(map(len, cut)) < sum(map(len, base))
+
+
+def _legend(view):
+    return ' | '.join(str(it[-1] if it[0] != 'dots' else it[1]) for it in view.legend_items())
+
+
+def test_legends(qtbot, win, small_dem_path, preview_result):
+    loaded(win, small_dem_path, preview_result)
+    m, pv = win.map, win.preview
+    text = _legend(m)
+    assert 'tile grid' in text and 'selected tile' in text and 'preview lines' in text
+    m.show_grid.setChecked(False)
+    assert 'tile grid' not in _legend(m)
+    m.show_legend.setChecked(False)
+    assert not m.legend.isVisibleTo(m)
+    m.show_legend.setChecked(True)
+    assert m.legend.isVisibleTo(m) and m.legend.width() > 50
+    text = _legend(pv)
+    assert 'final lines' in text and 'edge points' in text and pv.legend_box.isVisibleTo(pv)
+    pv.show_final.setChecked(False)
+    assert 'final lines' not in _legend(pv)
+    pv.background.setCurrentText('Edge cut-off')
+    assert 'magnitude > 100' in _legend(pv)
