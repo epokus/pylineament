@@ -36,6 +36,10 @@ class PreviewRunner(QObject):
         self._done.connect(self._on_done)
 
     @property
+    def workdir(self):
+        return self._workdir
+
+    @property
     def busy(self):
         return self._running is not None
 

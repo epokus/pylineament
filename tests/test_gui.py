@@ -329,8 +329,14 @@ def test_open_does_not_extract(qtbot, win, dem_path):
 
 def test_banner_names_other_tile(qtbot, win, dem_path, preview_result):
     loaded(win, dem_path, preview_result)               # preview of tile 0 of the small DEM
+    shown = win.preview.result
     win.preview.tile.setCurrentIndex(4)
-    assert 'tile 4' in win.preview.stale_text.text()
+    # the tile is shown at once, without the lines of the other tile
+    assert win.preview.result is None and win.preview._base['tile'] == win.tiles[4]
+    assert win.preview.plot.image.image is not None
+    assert 'No preview yet' in win.preview.stale_text.text()
+    win.preview.tile.setCurrentIndex(0)                  # back: the stored preview is shown again
+    assert win.preview.result is shown
 
 
 def test_topography_range_and_palette(qtbot, win, dem_path):
@@ -476,3 +482,112 @@ def test_multiple_files(qtbot, win, dem_path, tmp_path, monkeypatch):
     assert win.raster.path == os.path.abspath(b)
     win.files.clean_button.click()
     assert win.files.paths() == [] and win.raster is None and not win.act_run.isEnabled()
+
+
+def test_map_click_and_double_click(qtbot, win, dem_path):
+    win.open_raster(dem_path)
+    win.tabs.setCurrentWidget(win.map)
+    x, y, w, h = win.raster.tile_rect(win.tiles[1])
+    win.map.tile_clicked.emit(x + w / 2, y + h / 2)      # single click: select only
+    assert win.tile == win.tiles[1] and win.tabs.currentWidget() is win.map
+    assert win.preview._base['tile'] == win.tiles[1]
+    x, y, w, h = win.raster.tile_rect(win.tiles[2])
+    win.map.tile_double_clicked.emit(x + w / 2, y + h / 2)
+    assert win.tile == win.tiles[2] and win.tabs.currentWidget() is win.preview
+    assert win.preview.plot.image.image is not None      # the tile is visible before any preview
+
+
+def test_edge_method_and_backgrounds(qtbot, win, dem_path):
+    import numpy as np
+    from pylineament.gui.params import EDGE_METHODS, Params
+    win.open_raster(dem_path)
+    pp = win.params_panel
+    assert pp.params().edge_method == 'prewitt' and pp.params().edge_cutoff == 100
+    pp.edge_method.setCurrentIndex(pp.edge_method.findData('farid'))
+    p = pp.params()
+    assert p.edge_method == 'farid' and p.edge_cutoff == 38      # rescaled to the new filter
+    assert pp.edge_cutoff.maximum() == EDGE_METHODS['farid'][2]
+    assert p.tile_kwargs()['edge_method'] == 'farid'
+    assert Params.from_dict({'edge_method': 'sobel'}).edge_cutoff == 105
+    m = win.map
+    m.background.setCurrentText('Edge cut-off')
+    assert m.azimuth.isVisible() or not m.isVisible()
+    img = m._images[win.raster.path].image
+    frac = np.nanmean(img)
+    assert 0.02 < frac < 0.6
+    pp.edge_cutoff.setValue(20)                                 # the cut-off adjusts at once
+    assert np.nanmean(m._images[win.raster.path].image) > frac
+    m.background.setCurrentText('Edge magnitude')
+    m.background.setCurrentText('As imported')
+    rgba = m._images[win.raster.path].image
+    assert rgba.ndim == 3 and rgba.shape[2] == 4
+    pv = win.preview
+    pv.background.setCurrentText('Edge cut-off')
+    a = pv.plot.image.image.copy()
+    pp.edge_cutoff.setValue(10)
+    assert pv.plot.image.image.mean() > a.mean()
+
+
+def test_library_edge_methods(dem_path):
+    import numpy as np
+    import pylineament as ln
+    import rasterio
+    dem = rasterio.open(dem_path).read(1).astype(float)[:200, :200]
+    base, _, _ = ln.extract_lineament_points(dem)
+    same, _, _ = ln.extract_lineament_points(dem, edge_method='prewitt', edge_cutoff=100)
+    assert [len(d) for d in base] == [len(d) for d in same]
+    for m in ln.EDGE_METHODS:
+        e = ln.edge_magnitude(np.ones((5, 5)), m)
+        assert e.shape == (5, 5)
+        ln.extract_lineament_points(dem, edge_method=m)
+    more, _, _ = ln.extract_lineament_points(dem, edge_cutoff=60)
+    assert sum(map(len, more)) >= sum(map(len, base))
+
+
+def test_elevation_limit(qtbot, win, dem_path):
+    from pylineament.gui.params import Params
+    win.open_raster(dem_path)
+    pp, m = win.params_panel, win.map
+    p = pp.params()
+    assert p.elev_limit and p.elev_bottom == 10 and p.elev_top is None   # v1.2 rule by default
+    assert p.tile_kwargs()['elev_min'] == 10 and p.tile_kwargs()['elev_max'] is None
+    assert m.limit_legend.isVisibleTo(m) and 'above 10' in m.limit_legend.text()
+    pp.elev_top.setText('500')
+    pp.elev_top.editingFinished.emit()
+    p = pp.params()
+    assert p.elev_top == 500 and m.elev_limit == (10, 500)
+    img = m._images[win.raster.path].image
+    hidden = img[..., 3] == 0
+    expect = (win.raster.display > 500)[::-1]
+    assert hidden[expect].all() and hidden.mean() > 0.05
+    assert '10 – 500' in m.limit_legend.text()
+    pp.elev_bottom.setText('600')                        # bottom above top: refused
+    pp.elev_bottom.editingFinished.emit()
+    assert pp.elev_bottom.text() == '10' and pp.params().elev_bottom == 10
+    pp.elev_limit.setChecked(False)                      # off: no limit, whole DEM shown
+    p = pp.params()
+    assert p.elev_range() == (None, None) and m.elev_limit is None
+    assert not pp.elev_top.isEnabled() and not m.limit_legend.isVisibleTo(m)
+    assert (m._images[win.raster.path].image[..., 3] > 0).all()
+    q = Params.from_dict(p.to_dict())
+    assert q == p
+    assert Params.from_dict({}).elev_bottom == 10      # old parameter files keep the v1.2 rule
+    with pytest.raises(ValueError):
+        Params(elev_bottom=5, elev_top=1).validate()
+
+
+def test_library_elevation_limit(dem_path):
+    import numpy as np
+    import pylineament as ln
+    import rasterio
+    dem = rasterio.open(dem_path).read(1).astype(float)[:200, :200]
+    assert ln.elevation_mask(np.array([5.0, 10.0, 11.0, np.nan])).tolist() == [False, False, True, False]
+    assert ln.elevation_mask(np.array([5.0, 50.0]), None, 20).tolist() == [True, False]
+    base, _, _ = ln.extract_lineament_points(dem)
+    same, _, _ = ln.extract_lineament_points(dem, elev_min=10, elev_max=None)
+    assert [len(d) for d in base] == [len(d) for d in same]
+    top = np.nanmedian(dem)
+    cut, _, _ = ln.extract_lineament_points(dem, elev_min=None, elev_max=top)
+    for d in cut:
+        assert (d['elev'] <= top).all()
+    assert sum(map(len, cut)) < sum(map(len, base))

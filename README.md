@@ -34,9 +34,12 @@ Run `pylineament` (or `python -m pylineament.gui`) to open the GUI:
 1. **Open** one or more DEMs (GeoTIFF; JPEG/PNG also work in pixel coordinates). They appear in the
    file list; checked files are shown on the map and processed, and the selected row is the active
    file. The *Overview* tab shows the DEMs and the tile grid of the active file.
-2. **Click a tile** to preview it. The *Tile preview* tab shows the hillshade the algorithm sees,
+2. **Click a tile** to select it and **double-click** it to open it in the *Tile preview* tab,
+   which shows the tile at once. The *Tile preview* tab shows the hillshade the algorithm sees,
    the edge points, fitted lines and final lines. The preview recomputes when a parameter changes,
-   and a banner reminds you when it is out of date.
+   and a banner reminds you when it is out of date. The *Edge magnitude* and *Edge cut-off*
+   backgrounds (overview and preview) follow the *Edge filter* and *Edge cut-off* parameters at
+   once; *As imported* shows the file itself (e.g. the colours of a JPEG/PNG).
 3. **Run extraction** (Ctrl+R) to process all tiles of every checked DEM in parallel. With
    *Export SHP file separately* (default) each DEM gives its own shapefile in a folder you choose;
    unchecked, all lineaments go into one shapefile with a `source` column. Progress, ETA and Cancel
@@ -128,6 +131,9 @@ see more examples in example folder
 | `split_size` | DEM/image tile size for processing    | 250 – 1000 pixels |
 | `clustering` | `'global'` (default): tiles are used only for the hillshade and edge filter; edge points of all tiles are clustered and fitted together, so lineaments continue across tile edges and the result does not depend on `split_size`. `'tile'`: each tile is processed on its own and lineaments are cut at tile edges (behaviour up to v1.1) | `'global'`, `'tile'` |
 | `line_fit`   | Line fitting: `'ols'` ordinary least squares (v1.0.1) or `'tls'` total least squares (perpendicular distances, orientation-unbiased) | `'ols'`, `'tls'` |
+| `edge_method` | Edge filter applied to each hillshade: `'prewitt'` (default, as up to v1.2), `'sobel'`, `'scharr'`, `'roberts'` or `'farid'` (`ln.EDGE_METHODS`) | `'prewitt'` |
+| `edge_cutoff` | Edge magnitude above which a pixel is an edge point. `None` uses the filter's default (Prewitt 100, Sobel 105, Scharr 110, Roberts 100, Farid 38; these keep about the same share of pixels) | `None` |
+| `elev_min`, `elev_max` | Only edge points with `elev_min` < elevation <= `elev_max` are used; `None` = no limit on that side. The default (`elev_min=10`, `elev_max=None`) is the fixed rule up to v1.2. In the GUI: the *Elevation limit* checkbox with *Top* and *Bottom* (empty = no limit); the map then shows only the DEM within the limit | `10`, `None` |
 | `azimuths`   | Hillshade azimuths (degrees). Default 0–150° step 30°: at altitude 0, azimuths 180° apart give identical edges, so 6 cover every direction and run ~2× faster than v1.0.1's 12. Use `ln.LEGACY_AZIMUTHS` (0–330°) to reproduce v1.0.1 results exactly | `ln.DEFAULT_AZIMUTHS` |
 
 
@@ -148,7 +154,7 @@ Typical “automatic” lineament extraction tools are limited by:
 ## Citation
 If you use PyLineament in your research, please cite:
 Prasetya Kusumah, E. (2025). PyLineament: A Python Toolkit for Regional-Scale Lineament Extraction. 
-Version 1.2.0. https://github.com/epokus/pylineament
+Version 1.3.0. https://github.com/epokus/pylineament
 
 ## License
 This project is licensed under the MIT License — see the LICENSE

@@ -80,6 +80,7 @@ class MapPlot(pg.PlotWidget):
     """PlotWidget with locked aspect, map-coordinate axes and click / hover signals."""
 
     clicked = pyqtSignal(float, float)
+    double_clicked = pyqtSignal(float, float)
     hovered = pyqtSignal(float, float)
 
     def __init__(self, parent=None):
@@ -117,9 +118,9 @@ class MapPlot(pg.PlotWidget):
             self.hovered.emit(p.x(), p.y())
 
     def _clicked(self, ev):
-        if ev.button() == 1 and not ev.double():
+        if ev.button() == 1:
             p = self.plotItem.vb.mapSceneToView(ev.scenePos())
-            self.clicked.emit(p.x(), p.y())
+            (self.double_clicked if ev.double() else self.clicked).emit(p.x(), p.y())
 
 
 # ------------------------------------------------------------------ elevation palettes
@@ -161,6 +162,25 @@ def colorize(dem, vmin, vmax, lut, hillshade_img=None, hs_opacity=0.0):
     out[..., :3] = np.clip(rgb, 0, 255)
     out[..., 3] = np.where(np.isfinite(d), 255, 0)
     return out
+
+
+def limit_legend_html(limit, metres=True, box=False):
+    """Legend of an elevation limit (bottom, top); None on a side means no limit."""
+    lo, hi = limit
+    unit = ' m' if metres else ''
+    if lo is not None and hi is not None:
+        rng = f'{lo:g} – {hi:g}{unit}'
+    elif lo is not None:
+        rng = f'above {lo:g}{unit}'
+    elif hi is not None:
+        rng = f'up to {hi:g}{unit}'
+    else:
+        rng = 'no limit'
+    if box:  # legend box on the map: shown range and a swatch of the hidden area
+        return (f'<b>Elevation limit</b><br>DEM shown: {rng}<br>'
+                '<span style="background-color:#202124; color:#202124">&#9608;&#9608;</span>'
+                '&nbsp;outside the limit (hidden, not used)')
+    return f'Elevation limit: <b>{rng}</b> <span style="color:#777">(outside hidden)</span>'
 
 
 def palette_pixmap(name, reverse=False, w=96, h=14):

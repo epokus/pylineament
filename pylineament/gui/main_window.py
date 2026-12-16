@@ -11,6 +11,7 @@ from PyQt5.QtWidgets import (QAction, QApplication, QCheckBox, QDockWidget, QFil
                              QPushButton, QScrollArea, QSizePolicy, QStyle, QTabWidget, QVBoxLayout,
                              QWidget)
 
+from . import pipeline
 from .jobs import ExtractionRunner, PreviewRunner
 from .params import Params
 from .raster import RasterInfo
@@ -71,6 +72,7 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._build_actions()
         self._restore_settings()
+        self._sync_edge()
         self._update_actions()
 
     # ================================================================== UI
@@ -142,6 +144,7 @@ class MainWindow(QMainWindow):
         # centre: tabs
         self.map = MapView()
         self.map.tile_clicked.connect(self._map_clicked)
+        self.map.tile_double_clicked.connect(self._map_double_clicked)
         self.map.hovered.connect(self._hover)
         self.preview = PreviewView()
         self.preview.tile_requested.connect(self._preview_tile_spin)
@@ -454,16 +457,42 @@ class MainWindow(QMainWindow):
         self.tile = tile
         self.map.set_selected(tile)
         self.preview.set_tile(tile.n)
+        self._show_tile_image(tile)
         if preview:
             self._schedule_preview(immediate=True)
         self._update_stale()
 
+    def _show_tile_image(self, tile):
+        """Tile preview: the last preview of this tile if there is one, else the tile's DEM."""
+        last = self.preview.last_result
+        if last is not None and last['tile'] == tile:
+            if self.preview.result is not last:
+                self.preview.show_result(last, self.params_panel.params().z_multip)
+            return
+        p = self.params_panel.params()
+        try:
+            dem, _extent, rect, south = pipeline.tile_image(self.raster.path, tile, p.downscale,
+                                                            self.preview_runner.workdir)
+        except Exception as e:  # unreadable window: keep the previous image
+            self.log.log(f'Could not read tile {tile.n}: {e}', 'warn')
+            return
+        self.preview.show_tile(tile, dem, rect, south)
+
     def _map_clicked(self, x, y):
+        """Single click: select the tile (the preview tab is opened by a double click)."""
+        if self.raster is None:
+            return
+        t = self.raster.tile_at(self.tiles, x, y)
+        if t is not None and t != self.tile:
+            self._select_tile(t)
+
+    def _map_double_clicked(self, x, y):
         if self.raster is None:
             return
         t = self.raster.tile_at(self.tiles, x, y)
         if t is not None:
-            self._select_tile(t)
+            if t != self.tile:
+                self._select_tile(t)
             self.tabs.setCurrentWidget(self.preview)
 
     def _preview_tile_spin(self, n):
@@ -484,13 +513,24 @@ class MainWindow(QMainWindow):
 
     # ============================================================ params
     def _param_changed(self, name):
+        self._sync_edge()
         if self.raster is None:
             return
+        if name in ('downscale', '*') and self.tile is not None and self.preview.result is None:
+            self._show_tile_image(self.tile)  # tile image at the new resample factor
         if name in ('split_size', '*'):
             self._update_tiles()
         if name in PREVIEW_PARAMS or name == '*':
             self._schedule_preview()
         self._update_stale()
+
+    def _sync_edge(self):
+        p = self.params_panel.params()
+        self.preview.set_edge(p.edge_method, p.edge_cutoff, p.z_multip)
+        self.map.set_edge(p.edge_method, p.edge_cutoff, p.z_multip)
+        limit = (p.elev_bottom, p.elev_top) if p.elev_limit else None
+        self.preview.set_elev_limit(limit)
+        self.map.set_elev_limit(limit)
 
     def save_params(self):
         path, _ = QFileDialog.getSaveFileName(self, 'Save parameters', self._last_dir(),
@@ -568,6 +608,11 @@ class MainWindow(QMainWindow):
         self.preview.set_busy('')
         self._shown_key = self._request_keys.pop(_seq, None) or self._preview_key()
         self._request_keys = {k: v for k, v in self._request_keys.items() if k > _seq}
+        if self.tile is not None and result['tile'] != self.tile:
+            # another tile was selected meanwhile: keep the result for when it is selected again
+            self.preview.last_result = result
+            self._update_stale()
+            return
         self.preview.show_result(result, self.params_panel.params().z_multip)
         self.map.set_preview_lines(result['final_lines'])
         self._update_stale()

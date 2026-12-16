@@ -69,6 +69,30 @@ class RasterInfo:
         self.resx = (right - left) / self.width
         self.resy = (top - bottom) / self.height
 
+    def imported_rgba(self):
+        """(h, w, 4) uint8 overview of the file as imported: bands 1-3 as RGB (a JPEG/PNG shows
+        its colours), or band 1 in grey with a 1-99 % stretch. Cached."""
+        if getattr(self, '_rgba', None) is not None:
+            return self._rgba
+        h, w = self.display.shape
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', NotGeoreferencedWarning)
+            with rasterio.open(self.path) as ds:
+                bands = [1, 2, 3] if ds.count >= 3 else [1]
+                data = ds.read(bands, out_shape=(len(bands), h, w),
+                               resampling=Resampling.nearest).astype('float32')
+        valid = np.isfinite(self.display)
+        if self.dtype != 'uint8':  # 8-bit images are shown as they are
+            v = data[:, valid]
+            lo, hi = (np.percentile(v, [1, 99]) if v.size else (0.0, 1.0))
+            data = (data - lo) / max(hi - lo, 1e-12) * 255.0
+        rgb = np.clip(data, 0, 255).astype(np.uint8)
+        if len(bands) == 1:
+            rgb = np.repeat(rgb, 3, axis=0)
+        alpha = np.where(valid, 255, 0).astype(np.uint8)[None]
+        self._rgba = np.ascontiguousarray(np.concatenate([rgb, alpha]).transpose(1, 2, 0))
+        return self._rgba
+
     # ----------------------------------------------------------------- metadata
     @property
     def name(self):

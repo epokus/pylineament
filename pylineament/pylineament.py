@@ -11,6 +11,37 @@ import rasterio
 # same Prewitt edge magnitude (the hillshade is mirrored, 255 - hs), so 0-150 covers every
 # direction. v1.0.1 used range(0, 360, 30); pass that as `azimuths` to reproduce its results.
 DEFAULT_AZIMUTHS = (0, 30, 60, 90, 120, 150)
+
+# edge filters applied to the hillshades (skimage.filters) -> default cut-off. The defaults keep
+# about the same share of pixels as Prewitt > 100 (the only filter up to v1.2) on typical DEMs.
+EDGE_METHODS = {'prewitt': 100.0, 'sobel': 105.0, 'scharr': 110.0, 'roberts': 100.0,
+                'farid': 38.0}
+
+
+def edge_cutoff_default(method='prewitt'):
+    """Default edge cut-off of an edge method (see EDGE_METHODS)."""
+    if method not in EDGE_METHODS:
+        raise ValueError(f'edge_method must be one of {list(EDGE_METHODS)}, got {method!r}')
+    return EDGE_METHODS[method]
+
+
+def elevation_mask(elev, elev_min=10, elev_max=None):
+    """True where elev_min < elev <= elev_max; None means no limit on that side. The default
+    (above 10) is the fixed rule up to v1.2."""
+    elev = np.asarray(elev)
+    keep = np.isfinite(elev) if elev.dtype.kind == 'f' else np.ones(elev.shape, bool)
+    if elev_min is not None:
+        keep &= elev > elev_min
+    if elev_max is not None:
+        keep &= elev <= elev_max
+    return keep
+
+
+def edge_magnitude(im, method='prewitt'):
+    """Edge magnitude of an image with one of the EDGE_METHODS filters of skimage.filters."""
+    from skimage import filters
+    edge_cutoff_default(method)
+    return getattr(filters, method)(im)
 LEGACY_AZIMUTHS = tuple(range(0, 360, 30))
 
 
@@ -219,7 +250,9 @@ def reduce_lines(lines, extent, dem_shape, min_dist=10, seg_len=10):
     return initial_lines, broken_lines_, reduced_lines
 
 
-def extract_lineament_points(dem, eps=1.2, thresh=40,z_multip=1, azimuths=DEFAULT_AZIMUTHS):
+def extract_lineament_points(dem, eps=1.2, thresh=40,z_multip=1, azimuths=DEFAULT_AZIMUTHS,
+                             edge_method='prewitt', edge_cutoff=None, elev_min=10,
+                             elev_max=None):
     """
     Detect edge points representing potential lineaments from a DEM.
 
@@ -236,6 +269,16 @@ def extract_lineament_points(dem, eps=1.2, thresh=40,z_multip=1, azimuths=DEFAUL
     azimuths : sequence of float, optional
         Hillshade azimuths in degrees (default DEFAULT_AZIMUTHS, 0-150 step 30). The point set
         of azimuth number i is labelled quad = i. Use LEGACY_AZIMUTHS (0-330) for v1.0.1 results.
+    edge_method : str, optional
+        Edge filter applied to each hillshade: 'prewitt' (default, as up to v1.2), 'sobel',
+        'scharr', 'roberts' or 'farid' (see EDGE_METHODS).
+    edge_cutoff : float, optional
+        Pixels with an edge magnitude above this value are edge points. None (default) uses the
+        default of the edge method (100 for Prewitt).
+    elev_min, elev_max : float or None, optional
+        Only edge points with elev_min < elevation <= elev_max are kept (after DBSCAN, before
+        the cluster size is counted). None means no limit; the default (above 10) is the fixed
+        rule up to v1.2.
 
     Returns
     -------
@@ -249,7 +292,6 @@ def extract_lineament_points(dem, eps=1.2, thresh=40,z_multip=1, azimuths=DEFAUL
 
     from sklearn.cluster import DBSCAN
     # import rasterio
-    from skimage.filters import prewitt
     import pandas as pd 
     import numpy as np
 
@@ -257,17 +299,19 @@ def extract_lineament_points(dem, eps=1.2, thresh=40,z_multip=1, azimuths=DEFAUL
 
     im_prewitt = None 
     im_prewitt_clip = None
+    if edge_cutoff is None:
+        edge_cutoff = edge_cutoff_default(edge_method)
 
 
     for num, deg in enumerate(azimuths):
 
-        im = prewitt(hillshade(dem, deg, 0,z_multip))
+        im = edge_magnitude(hillshade(dem, deg, 0,z_multip), edge_method)
 
         if num ==0:
             im_prewitt = im 
 
-        im_ = np.where(im>100,1,0)
-        im = np.where(im>100)
+        im_ = np.where(im>edge_cutoff,1,0)
+        im = np.where(im>edge_cutoff)
         im = np.c_[im[1], im[0]]
 
         if num ==0:
@@ -285,7 +329,7 @@ def extract_lineament_points(dem, eps=1.2, thresh=40,z_multip=1, azimuths=DEFAUL
         pred  = pred[flag]
 
         elev = dem[im_[:,1], im_[:,0]]
-        flag = np.where(elev>10)[0]
+        flag = np.where(elevation_mask(elev, elev_min, elev_max))[0]
         im_ = im_[flag]
         pred  = pred[flag].astype('int')
         elev = elev[flag]
@@ -723,7 +767,11 @@ def dem_to_line(path,
                 downscale = 1.0,
                 save_csv = False,
                 line_fit = 'ols',
-                azimuths = DEFAULT_AZIMUTHS):
+                azimuths = DEFAULT_AZIMUTHS,
+                edge_method = 'prewitt',
+                edge_cutoff = None,
+                elev_min = 10,
+                elev_max = None):
     """
     Extract lineaments directly from a DEM and return line features.
 
@@ -751,6 +799,11 @@ def dem_to_line(path,
         Line-fitting method passed to convert_points_to_line (default 'ols').
     azimuths : sequence of float, optional
         Hillshade azimuths passed to extract_lineament_points (default 0-150 step 30).
+    edge_method, edge_cutoff : optional
+        Edge filter and cut-off passed to extract_lineament_points (default Prewitt > 100).
+    elev_min, elev_max : optional
+        Elevation limits of the edge points (default above 10, no upper limit); see
+        extract_lineament_points.
 
     Returns
     -------
@@ -779,7 +832,11 @@ def dem_to_line(path,
                                                                       eps=eps, 
                                                                       thresh=thresh,
                                                                       z_multip=z_multip,
-                                                                      azimuths=azimuths)
+                                                                      azimuths=azimuths,
+                                                                      edge_method=edge_method,
+                                                                      edge_cutoff=edge_cutoff,
+                                                                      elev_min=elev_min,
+                                                                      elev_max=elev_max)
 
     lines     = convert_points_to_line(container, line_fit=line_fit)
 
@@ -863,15 +920,15 @@ def _ds_range(a, b, ratio, n):
 
 
 def extract_tile_points(im_path, tile, downscale=1, z_multip=1, azimuths=DEFAULT_AZIMUTHS,
-                        margin=3):
+                        margin=3, edge_method='prewitt', edge_cutoff=None):
     """
     Edge points of one tile in the global point frame (first stage of global clustering).
 
     The whole DEM is treated as one grid resampled by ``downscale`` (anti-aliasing Gaussian and
     bilinear sampling, as skimage.transform.rescale). The tile computes the part of that grid
     whose pixels fall inside it, plus ``margin`` pixels on every side, from a window of the DEM
-    large enough for the filters; then hillshade (altitude 0), Prewitt filter and threshold
-    (> 100) as in dem_to_line, and only points inside the tile are kept. The resampled DEM, and
+    large enough for the filters; then hillshade (altitude 0), edge filter and cut-off
+    (default Prewitt > 100) as in dem_to_line, and only points inside the tile are kept. The resampled DEM, and
     therefore the points, are the same whatever the tile size.
 
     Parameters
@@ -883,7 +940,10 @@ def extract_tile_points(im_path, tile, downscale=1, z_multip=1, azimuths=DEFAULT
     downscale, z_multip, azimuths
         As in dem_to_line.
     margin : int, optional
-        Overlap in resampled pixels used for the hillshade gradient and Prewitt filter.
+        Overlap in resampled pixels used for the hillshade gradient and edge filter (3 covers
+        the largest filter, Farid 5x5).
+    edge_method, edge_cutoff : optional
+        As in extract_lineament_points.
 
     Returns
     -------
@@ -891,7 +951,6 @@ def extract_tile_points(im_path, tile, downscale=1, z_multip=1, azimuths=DEFAULT
         One float32 array per azimuth with columns X (column), Y (row counted from the south
         edge), both in pixels of the resampled DEM, and elevation.
     """
-    from skimage.filters import prewitt
     from rasterio.windows import Window
     from scipy import ndimage as ndi
 
@@ -931,21 +990,23 @@ def extract_tile_points(im_path, tile, downscale=1, z_multip=1, azimuths=DEFAULT
         yy, xx = np.meshgrid(sy - s0, sx - t0, indexing='ij')
         dem = ndi.map_coordinates(Z, [yy, xx], order=1, mode='mirror')
 
+    if edge_cutoff is None:
+        edge_cutoff = edge_cutoff_default(edge_method)
     out = []
     for deg in azimuths:
-        im = prewitt(hillshade(dem, deg, 0, z_multip))
-        yy, xx = np.where(im > 100)
+        im = edge_magnitude(hillshade(dem, deg, 0, z_multip), edge_method)
+        yy, xx = np.where(im > edge_cutoff)
         gi, gj = e0 + yy, f0 + xx
         keep = (gi >= i0) & (gi < i1) & (gj >= j0) & (gj < j1)
         out.append(np.c_[gj[keep], gi[keep], dem[yy[keep], xx[keep]]].astype(np.float32))
     return out
 
 
-def cluster_points(points, quad, eps=1.2, thresh=40):
+def cluster_points(points, quad, eps=1.2, thresh=40, elev_min=10, elev_max=None):
     """
     DBSCAN clustering of the edge points of one azimuth, as in extract_lineament_points:
-    noise and points at elevation <= 10 are removed, and clusters with ``thresh`` points or
-    fewer are discarded.
+    noise and points outside elev_min < elevation <= elev_max (default: at or below 10) are
+    removed, and clusters with ``thresh`` points or fewer are discarded.
 
     Returns a DataFrame with columns X, Y, GROUP, elev, quad.
     """
@@ -958,7 +1019,7 @@ def cluster_points(points, quad, eps=1.2, thresh=40):
     # and the later line reduction do not depend on how the points were split into tiles
     points = points[np.lexsort((points[:, 0], points[:, 1]))]
     pred = DBSCAN(eps=eps, min_samples=3, leaf_size=50).fit_predict(points[:, :2])
-    keep = (pred != -1) & (points[:, 2] > 10)
+    keep = (pred != -1) & elevation_mask(points[:, 2], elev_min, elev_max)
     df = pd.DataFrame({'X': points[keep, 0].astype(float), 'Y': points[keep, 1].astype(float),
                        'GROUP': pred[keep], 'elev': points[keep, 2].astype(float)})
     counts = df['GROUP'].value_counts()
@@ -1109,9 +1170,11 @@ def lines_to_map(lines, im_path, downscale=1):
     return out[LINE_COLUMNS].reset_index(drop=True)
 
 
-def points_to_lines(points, quad, eps=1.2, thresh=40, line_fit='ols'):
+def points_to_lines(points, quad, eps=1.2, thresh=40, line_fit='ols', elev_min=10,
+                    elev_max=None):
     """cluster_points followed by fit_lines for the points of one azimuth."""
-    return fit_lines(cluster_points(points, quad, eps=eps, thresh=thresh), line_fit=line_fit)
+    return fit_lines(cluster_points(points, quad, eps=eps, thresh=thresh, elev_min=elev_min,
+                                    elev_max=elev_max), line_fit=line_fit)
 
 
 def write_lines_shp(lines, shppath, crs=None):
@@ -1139,7 +1202,8 @@ def write_lines_shp(lines, shppath, crs=None):
 
 def dem_to_lines_global(im_path, eps=1.2, thresh=40, min_dist=10, seg_len=10, split_size=500,
                         z_multip=1, downscale=1, n_jobs=-1, line_fit='ols',
-                        azimuths=DEFAULT_AZIMUTHS):
+                        azimuths=DEFAULT_AZIMUTHS, edge_method='prewitt', edge_cutoff=None,
+                        elev_min=10, elev_max=None):
     """
     Lineament extraction with global clustering: edge points are extracted per tile in parallel,
     then clustered, fitted and reduced on the whole DEM (in parallel over azimuths), so the
@@ -1154,13 +1218,15 @@ def dem_to_lines_global(im_path, eps=1.2, thresh=40, min_dist=10, seg_len=10, sp
     azimuths = tuple(azimuths)
 
     per_tile = Parallel(n_jobs=n_jobs)(
-        delayed(extract_tile_points)(im_path, t, downscale, z_multip, azimuths) for t in tiles)
+        delayed(extract_tile_points)(im_path, t, downscale, z_multip, azimuths, 3, edge_method,
+                                     edge_cutoff) for t in tiles)
     points = [np.concatenate([p[q] for p in per_tile]) for q in range(len(azimuths))]
     del per_tile
 
     n_az = len(azimuths) if n_jobs == -1 else max(1, min(n_jobs, len(azimuths)))
     raw = Parallel(n_jobs=n_az)(
-        delayed(points_to_lines)(points[q], q, eps, thresh, line_fit) for q in range(len(azimuths)))
+        delayed(points_to_lines)(points[q], q, eps, thresh, line_fit, elev_min, elev_max)
+        for q in range(len(azimuths)))
     raw = pd.concat(raw, ignore_index=True)
     lines = reduce_lines_px(raw, min_dist=min_dist, seg_len=seg_len)
     return lines_to_map(lines, im_path, downscale)
@@ -1182,7 +1248,11 @@ def dem_to_shp(im_path,
                 n_jobs = -1,
                 line_fit = 'ols',
                 azimuths = DEFAULT_AZIMUTHS,
-                clustering = 'global'):
+                clustering = 'global',
+                edge_method = 'prewitt',
+                edge_cutoff = None,
+                elev_min = 10,
+                elev_max = None):
     """
     Extract lineaments from a (large) DEM and export results as a shapefile.
     This will involve image splitting, and the use of parallel computing to achieve calculation efficiency.
@@ -1219,6 +1289,11 @@ def dem_to_shp(im_path,
         Line-fitting method (default 'ols'); see convert_points_to_line.
     azimuths : sequence of float, optional
         Hillshade azimuths (default 0-150 step 30); see extract_lineament_points.
+    edge_method, edge_cutoff : optional
+        Edge filter and cut-off (default Prewitt > 100); see extract_lineament_points.
+    elev_min, elev_max : float or None, optional
+        Only edge points with elev_min < elevation <= elev_max are used; None means no limit
+        (default above 10, no upper limit, as up to v1.2).
     clustering : {'global', 'tile'}, optional
         'global' (default): tiles are used only for the raster steps; edge points of all tiles
         are clustered and fitted together, so lineaments continue across tile edges and the
@@ -1238,7 +1313,9 @@ def dem_to_shp(im_path,
         df = dem_to_lines_global(im_path, eps=eps, thresh=thresh, min_dist=min_dist,
                                  seg_len=seg_len, split_size=split_size, z_multip=z_multip,
                                  downscale=downscale, n_jobs=n_jobs, line_fit=line_fit,
-                                 azimuths=azimuths)
+                                 azimuths=azimuths, edge_method=edge_method,
+                                 edge_cutoff=edge_cutoff, elev_min=elev_min,
+                                 elev_max=elev_max)
         if save_to_file:
             if shp_name is None:
                 shp_name = os.path.splitext(os.path.basename(im_path))[0]
@@ -1260,6 +1337,8 @@ def dem_to_shp(im_path,
 
 
     image_splitting(im_path=im_path, split_size=split_size, tempfolder=tempfolder)
+    if edge_cutoff is None:
+        edge_cutoff = edge_cutoff_default(edge_method)
 
     flist = glob.glob(f'{tempfolder}/*.tiff')
     cases = pd.DataFrame(zip(flist, 
@@ -1272,7 +1351,11 @@ def dem_to_shp(im_path,
                              [downscale]*len(flist),
                              [True]*len(flist),
                              [line_fit]*len(flist),
-                             [tuple(azimuths)]*len(flist))).values
+                             [tuple(azimuths)]*len(flist),
+                             [edge_method]*len(flist),
+                             [edge_cutoff]*len(flist),
+                             [elev_min]*len(flist),
+                             [elev_max]*len(flist))).values
 
     from joblib import Parallel, delayed
     Parallel(n_jobs=n_jobs)(delayed(dem_to_line)(*c) for c in cases)
@@ -1311,7 +1394,11 @@ def dem_to_shp_small(im_path,
                      shp_name=None, 
                      save_to_file=True,
                      line_fit='ols',
-                     azimuths=DEFAULT_AZIMUTHS):
+                     azimuths=DEFAULT_AZIMUTHS,
+                     edge_method='prewitt',
+                     edge_cutoff=None,
+                     elev_min=10,
+                     elev_max=None):
     
     """
     Extract lineaments from a (small) DEM and export results as a shapefile. 
@@ -1367,7 +1454,11 @@ def dem_to_shp_small(im_path,
                                                                               downscale=downscale,
                                                                               save_csv=True,
                                                                               line_fit=line_fit,
-                                                                              azimuths=azimuths)
+                                                                              azimuths=azimuths,
+                                                                              edge_method=edge_method,
+                                                                              edge_cutoff=edge_cutoff,
+                                                                              elev_min=elev_min,
+                                                                              elev_max=elev_max)
     
     fname = im_path.split('\\')[-1].split('.')[0]
     csv_name  = f'{tempfolder}\\{fname}.csv'

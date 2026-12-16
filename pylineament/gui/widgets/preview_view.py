@@ -3,16 +3,17 @@ import pyqtgraph as pg
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtWidgets import (QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
                              QPushButton, QVBoxLayout, QWidget)
-from skimage.filters import prewitt
+
+from pylineament.pylineament import edge_magnitude, elevation_mask
 
 from ..style import default_style, point_colors
 from .common import (MapPlot, colorize, display_hillshade, make_brush, make_pen, palette_lut,
-                     path_item, robust_levels, segments_path)
+                     limit_legend_html, path_item, robust_levels, segments_path)
 
 AZIMUTHS = list(range(0, 360, 30))  # largest azimuth set (v1.0.1); one scatter layer each
 DEFAULT_AZIMUTHS = [0, 30, 60, 90, 120, 150]
-BACKGROUNDS = ['Tile DEM', 'Tile DEM + hillshade', 'Hillshade (algorithm)', 'Prewitt magnitude',
-               'Prewitt cut-off (>100)']
+BACKGROUNDS = ['Tile DEM', 'Tile DEM + hillshade', 'Hillshade (algorithm)', 'Edge magnitude',
+               'Edge cut-off']
 NO_LINES = 'No line extracted, try fine-tuning the parameters (see How to use > Troubleshooting).'
 
 
@@ -27,8 +28,12 @@ class PreviewView(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.result = None
+        self.result = None       # displayed preview (None: only the tile image is shown)
+        self.last_result = None  # last computed preview, shown again when its tile is selected
+        self._base = None        # displayed tile image: dict(dem, rect, row0_south, tile)
         self.z_multip = 1.0
+        self.edge = ('prewitt', 100.0)
+        self.elev_limit = None
         self.style_ = default_style()
 
         self.tile = QComboBox()
@@ -38,6 +43,11 @@ class PreviewView(QWidget):
         self.background = QComboBox()
         self.background.addItems(BACKGROUNDS)
         self.background.setCurrentText('Hillshade (algorithm)')
+        self.background.setToolTip(
+            'Hillshade (algorithm): the hillshade of the selected azimuth (altitude 0°) the edge '
+            'filter is applied to. Edge magnitude: that hillshade through the edge filter of the '
+            'parameters. Edge cut-off: pixels above the edge cut-off (white), i.e. the edge '
+            'points before clustering; it follows the parameters at once, without a new preview.')
         self.background.currentIndexChanged.connect(self._draw_background)
         self.azimuth = QComboBox()
         self._azimuths = None
@@ -122,6 +132,11 @@ class PreviewView(QWidget):
         bottom = QHBoxLayout()
         bottom.addWidget(self.stats)
         bottom.addStretch()
+        self.limit_legend = QLabel()
+        self.limit_legend.setTextFormat(Qt.RichText)
+        self.limit_legend.setVisible(False)
+        bottom.addWidget(self.limit_legend)
+        bottom.addSpacing(12)
         bottom.addWidget(self.legend)
         lay.addLayout(bottom)
         lay.addWidget(self.warning)
@@ -175,6 +190,8 @@ class PreviewView(QWidget):
 
     def clear(self):
         self.result = None
+        self.last_result = None
+        self._base = None
         self.plot.image.clear()
         self._build_layers()
         self.stats.setText('No preview yet')
@@ -197,10 +214,40 @@ class PreviewView(QWidget):
         if hasattr(self, 'legend'):
             self.apply_style(self.style_)
 
+    def set_edge(self, method, cutoff, z_multip=None):
+        """Edge filter and cut-off of the parameters (Edge backgrounds follow them at once)."""
+        changed = (method, cutoff) != self.edge or (z_multip is not None and z_multip != self.z_multip)
+        self.edge = (method, float(cutoff))
+        if z_multip is not None:
+            self.z_multip = z_multip
+        if changed and not self.background.currentText().startswith('Tile DEM'):
+            self._draw_background()
+
+    def set_elev_limit(self, limit):
+        """(bottom, top) elevation limit (None on a side = no limit), or None when off."""
+        limit = tuple(limit) if limit is not None else None
+        if limit != self.elev_limit:
+            self.elev_limit = limit
+            self._draw_background()
+
+    def show_tile(self, tile, dem, rect, row0_south):
+        """Show the DEM of a tile that has no preview yet (lines and points are cleared)."""
+        new_tile = self._base is None or self._base['tile'] != tile
+        self.result = None
+        self._base = dict(dem=dem, rect=rect, row0_south=row0_south, tile=tile)
+        self._draw_background()
+        self._build_layers()
+        self.stats.setText(f'Tile {tile.n}: no preview yet')
+        self.warning.setVisible(False)
+        if new_tile:
+            self.plot.autoRange()
+
     def show_result(self, result, z_multip):
-        new_tile = self.result is None or self.result['tile'].n != result['tile'].n
+        new_tile = self._base is None or self._base['tile'] != result['tile']
         self._set_azimuths(result.get('azimuths', AZIMUTHS))
-        self.result = result
+        self.result = self.last_result = result
+        self._base = dict(dem=result['dem'], rect=result['rect'],
+                          row0_south=result['row0_south'], tile=result['tile'])
         self.z_multip = z_multip
         self._draw_background()
         self._build_layers()
@@ -246,10 +293,10 @@ class PreviewView(QWidget):
         self._update_visibility()
 
     def _draw_background(self):
-        if self.result is None:
+        if self._base is None:
             return
-        dem = self.result['dem']
-        south = self.result['row0_south']
+        dem = self._base['dem']
+        south = self._base['row0_south']
         mode = self.background.currentText()
         az = self.azimuth.currentData()
         levels = None
@@ -265,14 +312,25 @@ class PreviewView(QWidget):
                            shade, t['hs_opacity'])
         else:
             img = display_hillshade(dem, az, 0, self.z_multip)
-            if mode.startswith('Prewitt'):
-                img = prewitt(np.nan_to_num(img))
+            if mode.startswith('Edge'):
+                method, cutoff = self.edge
+                img = edge_magnitude(np.nan_to_num(img), method)
                 if 'cut-off' in mode:
-                    img = (img > 100).astype('float32')
+                    img = (img > cutoff).astype('float32')
                     levels = (0.0, 1.0)
             else:
                 levels = robust_levels(img)
-        self.plot.set_image(img, self.result['rect'], levels=levels, row0_south=south)
+        self.limit_legend.setVisible(self.elev_limit is not None)
+        if self.elev_limit is not None:
+            self.limit_legend.setText(limit_legend_html(self.elev_limit))
+            mask = elevation_mask(dem, *self.elev_limit)   # outside the limit: transparent
+            if img.ndim == 3:
+                img = img.copy()
+                img[~mask, 3] = 0
+            else:
+                levels = levels or robust_levels(img)
+                img = np.where(mask, img, np.nan).astype('float32')
+        self.plot.set_image(img, self._base['rect'], levels=levels, row0_south=south)
         self._repaint()
 
     def _build_layers(self):

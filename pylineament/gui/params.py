@@ -3,6 +3,7 @@
 import json
 import os
 from dataclasses import dataclass, asdict, fields
+from typing import Optional
 
 
 def default_n_jobs():
@@ -55,6 +56,28 @@ CLUSTERINGS = {
 }
 
 
+# edge filter -> (label, cut-off min, max, step, decimals, default); the defaults keep about the
+# same share of pixels as Prewitt > 100 (the only filter up to v1.2)
+EDGE_METHODS = {
+    'prewitt': ('Prewitt (v1.0–1.2)', 1.0, 250.0, 1.0, 0, 100.0),
+    'sobel':   ('Sobel', 1.0, 250.0, 1.0, 0, 105.0),
+    'scharr':  ('Scharr', 1.0, 250.0, 1.0, 0, 110.0),
+    'roberts': ('Roberts cross', 1.0, 255.0, 1.0, 0, 100.0),
+    'farid':   ('Farid', 0.5, 100.0, 0.5, 1, 38.0),
+}
+
+
+def edge_cutoff_default(method):
+    return EDGE_METHODS[method][5]
+
+
+def convert_cutoff(value, old, new):
+    """Cut-off of the new method that keeps about the same edge density as value with old."""
+    _, lo, hi, step, _, d = EDGE_METHODS[new]
+    v = value * d / edge_cutoff_default(old)
+    return float(min(max(round(v / step) * step, lo), hi))
+
+
 LINE_FITS = {
     'ols': 'OLS – ordinary least squares (v1.0.1)',
     'tls': 'TLS – total least squares (orientation-unbiased)',
@@ -72,6 +95,11 @@ class Params:
     seg_len: int = 10
     line_fit: str = 'ols'
     azimuths: int = 6
+    edge_method: str = 'prewitt'
+    edge_cutoff: float = 100.0
+    elev_limit: bool = True                 # use only edge points within the elevation limit
+    elev_bottom: Optional[float] = 10.0     # None = no lower limit (10: the fixed rule up to v1.2)
+    elev_top: Optional[float] = None        # None = no upper limit
     clustering: str = 'global'
     n_jobs: int = 0  # 0 means default_n_jobs()
     keep_intermediate: bool = False
@@ -94,6 +122,17 @@ class Params:
             raise ValueError(f'clustering must be one of {list(CLUSTERINGS)}, got {self.clustering!r}')
         if self.azimuths not in AZIMUTH_SETS:
             raise ValueError(f'azimuths must be one of {list(AZIMUTH_SETS)}, got {self.azimuths!r}')
+        if self.edge_method not in EDGE_METHODS:
+            raise ValueError(f'edge_method must be one of {list(EDGE_METHODS)}, '
+                             f'got {self.edge_method!r}')
+        if (self.elev_bottom is not None and self.elev_top is not None
+                and self.elev_bottom >= self.elev_top):
+            raise ValueError(f'Elevation limit: bottom ({self.elev_bottom:g}) must be below top '
+                             f'({self.elev_top:g})')
+        label, lo, hi = EDGE_METHODS[self.edge_method][:3]
+        if not lo <= self.edge_cutoff <= hi:
+            raise ValueError(f'Edge cut-off for {label} must be between {lo} and {hi}, '
+                             f'got {self.edge_cutoff}')
         return self
 
     def to_dict(self):
@@ -105,7 +144,14 @@ class Params:
         unknown = set(d) - names
         if unknown:
             raise ValueError(f'unknown parameters: {sorted(unknown)}')
+        if 'edge_method' in d and 'edge_cutoff' not in d:
+            d = d | dict(edge_cutoff=edge_cutoff_default(d['edge_method']))
         p = cls(**d)
+        p.edge_cutoff = float(p.edge_cutoff)
+        p.elev_limit = bool(p.elev_limit)
+        for name in ('elev_bottom', 'elev_top'):
+            v = getattr(p, name)
+            setattr(p, name, None if v is None or v == '' else float(v))
         for name, spec in SPECS.items():
             if spec[4] is None:
                 setattr(p, name, int(getattr(p, name)))
@@ -128,12 +174,18 @@ class Params:
         d.pop('pylineament_params', None)
         return cls.from_dict(d)
 
+    def elev_range(self):
+        """(elev_min, elev_max) for the library: None means no limit."""
+        return (self.elev_bottom, self.elev_top) if self.elev_limit else (None, None)
+
     def tile_kwargs(self):
         """Keyword arguments shared by dem_to_line / dem_to_shp."""
         return dict(eps=self.eps, thresh=self.thresh, min_dist=self.min_dist,
                     seg_len=self.seg_len, z_multip=self.z_multip,
                     downscale=self.downscale, line_fit=self.line_fit,
-                    azimuths=azimuth_list(self.azimuths))
+                    azimuths=azimuth_list(self.azimuths), edge_method=self.edge_method,
+                    edge_cutoff=self.edge_cutoff, elev_min=self.elev_range()[0],
+                    elev_max=self.elev_range()[1])
 
     def to_python(self, im_path='dem.tif', shp_name=None):
         """Equivalent notebook call, for reproducibility."""

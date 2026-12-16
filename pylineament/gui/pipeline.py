@@ -73,23 +73,50 @@ def pixel_to_map(x, y, extent, shape):
 
 # ------------------------------------------------------------------------- preview
 
+def _edge(params):
+    """edge_method / edge_cutoff keyword arguments (Prewitt > 100 for older parameter sets)."""
+    return dict(edge_method=params.get('edge_method', 'prewitt'),
+                edge_cutoff=float(params.get('edge_cutoff', 100.0)))
+
+
+def _elev(params):
+    """elev_min / elev_max keyword arguments (above 10 for older parameter sets)."""
+    if not params.get('elev_limit', True):
+        return dict(elev_min=None, elev_max=None)
+    return dict(elev_min=params.get('elev_bottom', 10.0), elev_max=params.get('elev_top'))
+
+
+def tile_image(src, tile, downscale, workdir):
+    """The DEM of one tile as the preview and dem_to_line see it (resampled, library row order).
+
+    Returns (dem, extent, rect, row0_south): rect is (x, y, w, h) in map coordinates and
+    row0_south tells whether row 0 is the southern edge.
+    """
+    path = os.path.join(workdir, f'preview_{uuid.uuid4().hex}.tiff')
+    write_tile(src, tile, path)
+    try:
+        _, dem, extent, _crs = read_raster(path)
+    finally:
+        os.remove(path)
+    dem = raster_resize(dem, factor=downscale)
+    # tile image in map coordinates: row i is at y = bot + i*dy (dy > 0 means row 0 is south)
+    xs, ys = pixel_to_map([0, dem.shape[1]], [0, dem.shape[0]], extent, dem.shape)
+    rect = (float(min(xs)), float(min(ys)), float(abs(xs[1] - xs[0])), float(abs(ys[1] - ys[0])))
+    return dem, extent, rect, bool(ys[1] > ys[0])
+
+
 def preview_tile(src, tile, params, workdir):
     """Run the dem_to_line steps on one tile and keep the intermediates for display.
 
     ``params`` is a dict from Params.to_dict(). Returns a picklable dict.
     """
     t0 = time.perf_counter()
-    path = os.path.join(workdir, f'preview_{uuid.uuid4().hex}.tiff')
-    write_tile(src, tile, path)
-    try:
-        _, dem, extent, crs = read_raster(path)
-    finally:
-        os.remove(path)
-
-    dem = raster_resize(dem, factor=params['downscale'])
+    dem, extent, rect, row0_south = tile_image(src, tile, params['downscale'], workdir)
     azimuths = azimuth_list(params.get('azimuths', 6))
+    edge = _edge(params)
     container, _, _ = extract_lineament_points(dem, eps=params['eps'], thresh=params['thresh'],
-                                               z_multip=params['z_multip'], azimuths=azimuths)
+                                               z_multip=params['z_multip'], azimuths=azimuths,
+                                               **edge, **_elev(params))
     raw = convert_points_to_line(container, line_fit=params['line_fit'])
 
     final = pd.DataFrame(columns=LINE_COLUMNS[:-1])
@@ -118,15 +145,13 @@ def preview_tile(src, tile, params, workdir):
         x1, y1 = pixel_to_map(raw['max_x'].values, raw['max_y'].values, extent, dem.shape)
         raw_xy = np.c_[x0, y0, x1, y1]
 
-    # tile image in map coordinates: row i is at y = bot + i*dy (dy > 0 means row 0 is south)
-    left, right, top, bot = extent
-    xs, ys = pixel_to_map([0, dem.shape[1]], [0, dem.shape[0]], extent, dem.shape)
     return {
         'tile': tile,
         'azimuths': azimuths,
+        **edge,
         'dem': dem.astype('float32'),
-        'rect': (float(min(xs)), float(min(ys)), float(abs(xs[1] - xs[0])), float(abs(ys[1] - ys[0]))),
-        'row0_south': bool(ys[1] > ys[0]),
+        'rect': rect,
+        'row0_south': row0_south,
         'points': points,
         'raw_lines': raw_xy,
         'final_lines': final[['min_x', 'max_x', 'min_y', 'max_y', 'length', 'deg']].reset_index(drop=True),
@@ -150,7 +175,8 @@ def run_tile(args):
         _, _, lines, *_ = dem_to_line(tile_path, tmpdir, params['eps'], params['thresh'],
                                       params['min_dist'], params['seg_len'], params['z_multip'],
                                       params['downscale'], True, params['line_fit'],
-                                      azimuth_list(params.get('azimuths', 6)))
+                                      azimuth_list(params.get('azimuths', 6)),
+                                      **_edge(params), **_elev(params))
         return dict(tile=name, ok=True, n_lines=len(lines), seconds=time.perf_counter() - t0, error='')
     except Exception as e:
         if _is_empty_concat(e):
@@ -168,7 +194,7 @@ def run_tile_points(args):
     name = f'{n:04d}'
     try:
         pts = extract_tile_points(src, tile, params['downscale'], params['z_multip'],
-                                  azimuth_list(params.get('azimuths', 6)))
+                                  azimuth_list(params.get('azimuths', 6)), **_edge(params))
         for q, p in enumerate(pts):
             np.save(os.path.join(workdir, f'points_az{q:02d}_tile{n:05d}.npy'), p)
         return dict(tile=name, ok=True, n_lines=0, n_points=int(sum(len(p) for p in pts)),
@@ -185,7 +211,7 @@ def run_azimuth_lines(args):
     files = sorted(glob.glob(os.path.join(workdir, f'points_az{q:02d}_tile*.npy')))
     pts = np.concatenate([np.load(f) for f in files]) if files else np.zeros((0, 3), np.float32)
     return points_to_lines(pts, q, eps=params['eps'], thresh=params['thresh'],
-                           line_fit=params['line_fit'])
+                           line_fit=params['line_fit'], **_elev(params))
 
 
 def _imap_cancellable(pool, func, items, cancel, on_result):

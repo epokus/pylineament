@@ -3,7 +3,7 @@ import os
 from PyQt5.QtGui import QImageReader
 from PyQt5.QtWidgets import QTextBrowser
 
-from ..params import AZIMUTH_SETS, CLUSTERINGS, LINE_FITS, SPECS, Params
+from ..params import AZIMUTH_SETS, CLUSTERINGS, EDGE_METHODS, LINE_FITS, SPECS, Params
 
 _CSS = """
 <style>
@@ -34,6 +34,29 @@ def _param_table():
                 f'<td>global, tile</td><td>{cl}. With <code>global</code>, tiles are used only for '
                 'the hillshade and edge filter; edge points of all tiles are clustered together, '
                 'so the result does not depend on the tile size.</td></tr>')
+    em = '; '.join(f'{v[0]}: default {v[5]:g}, range {v[1]:g}–{v[2]:g}'
+                   for v in EDGE_METHODS.values())
+    rows.append(f'<tr><td><b>Edge filter</b><br><code>edge_method</code></td>'
+                f'<td>{d.edge_method}</td><td>{", ".join(EDGE_METHODS)}</td><td>Edge filter '
+                'applied to every hillshade. Prewitt is the filter of v1.0–1.2; Sobel and Scharr '
+                'weight the centre row more (Scharr is the most rotation-invariant); Roberts cross '
+                'uses 2×2 diagonal differences (sharpest, most sensitive to noise); Farid uses 5×5 '
+                'filters (smoothest).</td></tr>')
+    rows.append(f'<tr><td><b>Edge cut-off</b><br><code>edge_cutoff</code></td>'
+                f'<td>{d.edge_cutoff:g}</td><td>depends on the filter</td><td>Pixels whose edge '
+                f'magnitude is above this value become edge points. Each filter has its own range '
+                f'and default ({em}); the defaults keep about the same share of pixels, and '
+                'changing the filter rescales the value. Lower: more, noisier edge points; '
+                'higher: only the sharpest edges.</td></tr>')
+    rows.append('<tr><td><b>Elevation limit</b><br><code>elev_limit</code>, <code>elev_bottom'
+                '</code>, <code>elev_top</code></td><td>on, 10, empty</td><td>any; empty = no '
+                'limit</td><td>When checked, only edge points with bottom &lt; elevation &le; top '
+                'are used, and the overview and tile preview show only the DEM within the limit '
+                '(the rest is transparent; see the legend above the map). Leave a field empty for '
+                'no limit on that side. The default (above 10) is the fixed rule up to v1.2, which '
+                'ignores sea level and flat coastal areas; uncheck it to use every elevation. In '
+                'Python: <code>elev_min</code> / <code>elev_max</code> '
+                '(<code>None</code> = no limit).</td></tr>')
     sets = '; '.join(f'<b>{n}</b>: {label}' for n, (_, label) in AZIMUTH_SETS.items())
     rows.append(f'<tr><td><b>Azimuths</b><br><code>azimuths</code></td><td>{d.azimuths}</td>'
                 f'<td>6, 12</td><td>Hillshade illumination directions ({sets}). With the light at '
@@ -74,7 +97,8 @@ def help_html(width=900):
 </tr></table>
 <p>Pylineament extracts geological lineaments from a DEM. It builds hillshades lit from the horizon
 from 6 azimuths (0–150°; azimuths 180° apart give the same edges, so these cover every direction),
-detects edges with a Prewitt filter, clusters the edge pixels with DBSCAN, fits a straight line to
+detects edges with an edge filter (Prewitt by default; also Sobel, Scharr, Roberts or Farid) and
+an adjustable cut-off, clusters the edge pixels with DBSCAN, fits a straight line to
 each cluster and finally merges nearby segments.</p>
 
 <h2>The window</h2>
@@ -106,7 +130,8 @@ each cluster and finally merges nearby segments.</p>
      <i>Add files…</i>, or drag GeoTIFFs onto the window. JPEG/PNG images also work (coordinates
      are then in pixels). Click a row of the file list to make it the active file.</li>
  <li><b>Check the tile grid</b> on the <i>Overview</i> tab. The DEM is processed in square tiles
-     (<i>Tile size</i>). Click a tile to preview it.</li>
+     (<i>Tile size</i>). Click a tile to select it; <b>double-click</b> it to open it in the
+     <i>Tile preview</i> tab, which shows the tile at once.</li>
  <li><b>Preview and tune</b> on the <i>Tile preview</i> tab. Nothing is extracted when a DEM is
      opened: press <i>Preview</i> (<span class="key">F5</span>) to extract the lineaments of the
      selected tile. A yellow banner reminds you when the preview is missing or out of date.
@@ -142,7 +167,13 @@ row to see its results.</p>
 <p>The whole DEM as a hillshade, an elevation map, or an elevation map shaded by the hillshade
 (<i>Elevation + hillshade</i>, the default), the tile grid (the selected tile is outlined),
 the <b>preview lines</b> of the last previewed tile and the <b>extracted lineaments</b> of the
-last full run. Each layer has a checkbox above the map. The status bar shows the coordinates,
+last full run. Each layer has a checkbox above the map. The edge backgrounds show the
+hillshade of one azimuth through the <i>Edge filter</i> (<i>Edge magnitude</i>) and the pixels above
+the <i>Edge cut-off</i> (<i>Edge cut-off</i>); they follow the parameters at once, so you can set the
+cut-off while looking at the whole DEM (for a large DEM they are computed on a reduced image; the
+tile preview is exact). With an <i>Elevation limit</i>, only the DEM within it is shown; the legend
+above the map gives the range. <i>As imported</i> shows the file as it is: the colours of a JPEG or PNG,
+or the grey values of a DEM. Click a tile to select it, double-click to preview it. The status bar shows the coordinates,
 elevation and tile under the cursor.</p>
 {_img('04_overview_result.jpg', w, 'Overview after a full run: the extracted lineaments (red) on the '
        'elevation map, and the preview lines of the selected tile (green).')}
@@ -153,8 +184,10 @@ elevation and tile under the cursor.</p>
 <ul>
  <li><b>Background</b>: the tile DEM (optionally shaded), the hillshade the algorithm sees
      (altitude 0°) for the chosen
-     <b>Azimuth</b>, its Prewitt edge magnitude, or the Prewitt cut-off (&gt; 100) that defines
-     edge pixels.</li>
+     <b>Azimuth</b>, its edge magnitude, or the pixels above the <i>Edge cut-off</i>: the edge
+     pixels before clustering. The edge backgrounds follow the <i>Edge filter</i> and
+     <i>Edge cut-off</i> at once, without a new preview. A tile with no preview yet shows its DEM
+     only.</li>
  <li><b>Edge points</b>: edge pixels that survived clustering, coloured by the azimuth that found
      them. <i>this azimuth only</i> shows one azimuth at a time.</li>
  <li><b>Fitted lines</b>: one straight line per cluster.</li>
@@ -197,7 +230,8 @@ preview. <i>Parameters &gt; Copy as Python</i> copies the equivalent
 
 <h2>Tuning tips</h2>
 <ul>
- <li><b>Too many short, noisy lines</b>: raise <i>Min cluster size</i>, or lower the
+ <li><b>Too many short, noisy lines</b>: raise <i>Min cluster size</i> or <i>Edge cut-off</i>,
+     try a smoother <i>Edge filter</i> (Farid), or lower the
      <i>Resample factor</i> (for example 0.5) to smooth small-scale relief.</li>
  <li><b>Too few lines</b>: lower <i>Min cluster size</i>, raise <i>Z multiplier</i> in flat
      terrain, or raise <i>DBSCAN eps</i> to join gaps between edge pixels.</li>
@@ -211,10 +245,10 @@ preview. <i>Parameters &gt; Copy as Python</i> copies the equivalent
 
 <h2>Troubleshooting</h2>
 <div class="tip"><b>"No line extracted"</b> under the preview means no cluster was large enough
-or no edge pixel passed the Prewitt cut-off. Look at the <i>Prewitt cut-off</i> background: if it
-is almost empty, raise the <i>Z multiplier</i>; if it is full but there are no points, lower
-<i>Min cluster size</i>. Flat areas and areas at or below 10 m elevation (the library ignores them)
-never give lines.</div>
+or no edge pixel passed the edge cut-off. Look at the <i>Edge cut-off</i> background: if it
+is almost empty, lower the <i>Edge cut-off</i> or raise the <i>Z multiplier</i>; if it is full but there are no points, lower
+<i>Min cluster size</i>. Flat areas never give lines, nor do areas outside the
+<i>Elevation limit</i> (by default at or below 10 m): they are hidden on the map.</div>
 <ul>
  <li>Every message, warning and error is written to the <b>Log</b> panel
      (<i>View &gt; Log</i>).</li>
