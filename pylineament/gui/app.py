@@ -63,11 +63,8 @@ def _splash():
     if pix.isNull():
         return None
     pix.setDevicePixelRatio(2.0)          # drawn at twice its display size
-    try:
-        from importlib.metadata import version
-        v = 'v' + version('pylineament')
-    except Exception:
-        v = ''
+    from .._version import __version__
+    v = 'v' + __version__
     splash = QSplashScreen(pix)
     f = splash.font()
     f.setPointSize(10)
@@ -84,7 +81,7 @@ def main(argv=None):
     if len(argv) == 4 and argv[1] == '--self-test':
         return self_test(argv[2], argv[3])
 
-    from PyQt5.QtCore import Qt
+    from PyQt5.QtCore import Qt, QTimer
     from PyQt5.QtWidgets import QApplication
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
@@ -102,6 +99,7 @@ def main(argv=None):
         splash.finish(win)
     if len(argv) > 1:
         win.open_raster(argv[1])
+    QTimer.singleShot(2000, win.check_updates)   # GitHub release check, in the background
     return app.exec_()
 
 

@@ -56,6 +56,11 @@ and the Python API produce identical lineaments.
 
 ## Windows executable
 
+Download the installer (`pylineament-<version>-setup.exe`) from the
+[latest release](https://github.com/epokus/pylineament/releases/latest). The installed app checks
+GitHub for a newer release at startup and offers a download link (*Help > Check for updates…*; the
+automatic check can be turned off in the same menu).
+
 A standalone executable (no Python needed) is built with PyInstaller:
 
 The installer (recommended: it starts in a few seconds) is built with PyInstaller and

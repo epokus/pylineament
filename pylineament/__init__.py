@@ -1,3 +1,4 @@
+from ._version import __version__
 from . import scaling
 from .scaling import scaling_summary
 from .pylineament import (
@@ -31,6 +32,7 @@ from .pylineament import (
 )
 
 __all__ = [
+    "__version__",
     "read_raster",
     "reduce_lines",
     "extract_lineament_points",

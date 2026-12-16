@@ -621,3 +621,68 @@ def test_legends(qtbot, win, small_dem_path, preview_result):
     assert 'final lines' not in _legend(pv)
     pv.background.setCurrentText('Edge cut-off')
     assert 'magnitude > 100' in _legend(pv)
+
+
+def test_version_matches_pyproject():
+    import os
+    import tomllib
+    import pylineament
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, 'pyproject.toml'), 'rb') as f:
+        assert tomllib.load(f)['project']['version'] == pylineament.__version__
+
+
+def test_update_versions():
+    from pylineament.gui.updates import is_newer, parse_release, parse_version
+    assert parse_version('v1.10.2') == (1, 10, 2) and parse_version('1.1.0b') == (1, 1, 0)
+    assert is_newer('1.4.0', '1.3.0') and is_newer('2.0', '1.9.9')
+    assert not is_newer('1.3.0', '1.3.0') and not is_newer('1.2.9', '1.3.0')
+    rel = parse_release({'tag_name': 'v9.0.0', 'html_url': 'https://x/rel',
+                         'assets': [{'name': 'src.zip', 'browser_download_url': 'https://x/z'},
+                                    {'name': 'pylineament-9.0.0-setup.exe',
+                                     'browser_download_url': 'https://x/setup.exe'}]})
+    assert rel['version'] == '9.0.0' and rel['download'] == 'https://x/setup.exe'
+    assert parse_release({'tag_name': '9.0'})['download'] is None
+
+
+def _fake_release(version):
+    return {'version': version, 'tag': version, 'name': version, 'page': 'https://example.org/r',
+            'download': 'https://example.org/setup.exe', 'notes': '', 'published': '2027-01-01'}
+
+
+def test_update_banner(qtbot, win, monkeypatch):
+    opened = []
+    monkeypatch.setattr(win, '_open_url', opened.append)
+    win.update_checker._fetch = lambda: _fake_release('99.0.0')
+    win.check_updates()
+    qtbot.waitUntil(lambda: win.update_bar.isVisibleTo(win), timeout=5000)
+    assert '99.0.0' in win.update_text.text()
+    win.update_download.click()
+    assert opened == ['https://example.org/setup.exe']
+    win._skip_release()                                   # skipped: not shown at startup
+    assert not win.update_bar.isVisibleTo(win)
+    win.check_updates()
+    qtbot.wait(500)
+    assert not win.update_bar.isVisibleTo(win)
+    win.act_auto_update.setChecked(False)                 # startup check off: nothing fetched
+    calls = []
+    win.update_checker._fetch = lambda: calls.append(1) or _fake_release('99.0.0')
+    win.check_updates()
+    qtbot.wait(300)
+    assert calls == []
+
+
+def test_update_none_and_failure_silent_at_startup(qtbot, win):
+    win.update_checker._fetch = lambda: _fake_release('0.1.0')
+    win.check_updates()
+    qtbot.waitUntil(lambda: not win.update_checker.busy, timeout=5000)
+    qtbot.wait(100)
+    assert not win.update_bar.isVisibleTo(win)
+
+    def boom():
+        raise OSError('offline')
+    win.update_checker._fetch = boom
+    win.check_updates()                                   # no dialog at startup
+    qtbot.waitUntil(lambda: not win.update_checker.busy, timeout=5000)
+    qtbot.wait(100)
+    assert not win.update_bar.isVisibleTo(win)

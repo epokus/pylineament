@@ -4,15 +4,17 @@ import time
 
 import numpy as np
 
-from PyQt5.QtCore import QSettings, Qt, QTimer
-from PyQt5.QtGui import QIcon, QKeySequence, QPixmap
+from PyQt5.QtCore import QSettings, Qt, QTimer, QUrl
+from PyQt5.QtGui import QDesktopServices, QIcon, QKeySequence, QPixmap
 from PyQt5.QtWidgets import (QAction, QApplication, QCheckBox, QDockWidget, QFileDialog, QFormLayout,
-                             QGroupBox, QLabel, QMainWindow, QMessageBox, QProgressBar,
-                             QPushButton, QScrollArea, QSizePolicy, QStyle, QTabWidget, QVBoxLayout,
-                             QWidget)
+                             QFrame, QGroupBox, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
+                             QProgressBar, QPushButton, QScrollArea, QSizePolicy, QStyle,
+                             QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
 from . import pipeline
+from .._version import __version__
 from .jobs import ExtractionRunner, PreviewRunner
+from .updates import RELEASES_PAGE, UpdateChecker
 from .params import Params
 from .raster import RasterInfo
 from .style import merge_style
@@ -160,7 +162,14 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.results, 'Results')
         self.help = HelpView()
         self.tabs.addTab(self.help, 'How to use')
-        self.setCentralWidget(self.tabs)
+        self.update_bar = self._build_update_bar()
+        central = QWidget()
+        cl = QVBoxLayout(central)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(0)
+        cl.addWidget(self.update_bar)
+        cl.addWidget(self.tabs)
+        self.setCentralWidget(central)
 
         # bottom: log
         self.log = LogPanel()
@@ -232,6 +241,14 @@ class MainWindow(QMainWindow):
 
         m = self.menuBar().addMenu('&Help')
         m.addAction(self.act_help)
+        m.addSeparator()
+        self.act_check_updates = m.addAction('Check for &updates…',
+                                             lambda: self.check_updates(manual=True))
+        self.act_auto_update = m.addAction('Check for updates at &startup')
+        self.act_auto_update.setCheckable(True)
+        self.act_auto_update.setChecked(self.settings.value('check_updates', True, type=bool))
+        self.act_auto_update.toggled.connect(lambda on: self.settings.setValue('check_updates', on))
+        m.addSeparator()
         m.addAction('&About', self.about)
 
         tb = self.addToolBar('Main')
@@ -862,12 +879,89 @@ class MainWindow(QMainWindow):
     def about(self):
         self.about_box().exec_()
 
+    # ============================================================ updates
+    def _build_update_bar(self):
+        bar = QFrame()
+        bar.setObjectName('update_bar')
+        bar.setStyleSheet('#update_bar { background: #e3f2fd; border-bottom: 1px solid #64b5f6; }'
+                          '#update_bar QLabel { color: #0d47a1; }')
+        self.update_text = QLabel()
+        self.update_text.setTextFormat(Qt.RichText)
+        self.update_download = QPushButton('Download')
+        self.update_download.setIcon(self.style().standardIcon(QStyle.SP_ArrowDown))
+        self.update_download.clicked.connect(lambda: self._open_url(self._release['download']
+                                                                    or self._release['page']))
+        notes = QPushButton('Release notes')
+        notes.clicked.connect(lambda: self._open_url(self._release['page']))
+        skip = QPushButton('Skip this version')
+        skip.setToolTip('Do not show this version again at startup (Help > Check for updates… '
+                        'still finds it)')
+        skip.clicked.connect(self._skip_release)
+        close = QToolButton()
+        close.setText('✕')
+        close.setAutoRaise(True)
+        close.setToolTip('Hide until the next start')
+        close.clicked.connect(lambda: bar.setVisible(False))
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(8, 4, 4, 4)
+        lay.addWidget(self.update_text, 1)
+        for w in (self.update_download, notes, skip, close):
+            lay.addWidget(w)
+        bar.setVisible(False)
+        self._release = None
+        self.update_checker = UpdateChecker(self)
+        self.update_checker.available.connect(self._update_available)
+        self.update_checker.up_to_date.connect(self._update_none)
+        self.update_checker.failed.connect(self._update_failed)
+        return bar
+
+    def check_updates(self, manual=False):
+        """Ask GitHub for the latest release. At startup only if enabled in the Help menu."""
+        if not manual and (not self.act_auto_update.isChecked()
+                           or os.environ.get('PYLINEAMENT_NO_UPDATE_CHECK')):
+            return
+        if manual:
+            self.status_label.setText('Checking for updates…')
+        self.update_checker.check(manual)
+
+    def _update_available(self, rel, manual):
+        if not manual and rel['version'] == self.settings.value('skip_version', '', type=str):
+            return
+        self._release = rel
+        date = f" ({rel['published']})" if rel['published'] else ''
+        self.update_text.setText(
+            f"<b>Pylineament {rel['version']}</b> is available{date}. You have {__version__}. "
+            f"<a href=\"{rel['page']}\">What's new</a>")
+        self.update_text.setOpenExternalLinks(True)
+        self.update_download.setToolTip(rel['download'] or rel['page'])
+        self.update_bar.setVisible(True)
+        self.log.log(f"Pylineament {rel['version']} is available: {rel['page']}", 'ok')
+        if manual:
+            self.status_label.setText(f"Pylineament {rel['version']} is available")
+
+    def _update_none(self, rel, manual):
+        if manual:
+            self.status_label.setText('Pylineament is up to date')
+            QMessageBox.information(self, 'Check for updates',
+                                    f'Pylineament {__version__} is the latest version.')
+
+    def _update_failed(self, error, manual):
+        if manual:
+            self.status_label.setText('Update check failed')
+            QMessageBox.warning(self, 'Check for updates',
+                                f'Could not reach GitHub:\n{error}\n\nReleases are listed at\n'
+                                f'{RELEASES_PAGE}')
+
+    def _skip_release(self):
+        if self._release:
+            self.settings.setValue('skip_version', self._release['version'])
+        self.update_bar.setVisible(False)
+
+    def _open_url(self, url):
+        QDesktopServices.openUrl(QUrl(url))
+
     def about_box(self):
-        from importlib.metadata import PackageNotFoundError, version
-        try:
-            v = version('pylineament')
-        except PackageNotFoundError:
-            v = 'dev'
+        v = __version__
         box = QMessageBox(self)
         box.setWindowTitle('About Pylineament')
         box.setTextFormat(Qt.RichText)

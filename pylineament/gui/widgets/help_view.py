@@ -247,6 +247,15 @@ preview. <i>Parameters &gt; Copy as Python</i> copies the equivalent
      faster. The window stays usable while a preview is computing.</li>
 </ul>
 
+<h2>Updates</h2>
+<p>At startup Pylineament asks GitHub, in the background, whether a newer release exists
+(only the public release list is read; nothing about you or your files is sent). If there is one, a
+blue bar at the top of the window offers <i>Download</i> (the installer of the new version),
+<i>Release notes</i>, <i>Skip this version</i> and ✕ (hide until the next start). Without internet
+nothing is shown. <i>Help &gt; Check for updates…</i> checks at any time;
+<i>Help &gt; Check for updates at startup</i> turns the automatic check off. All releases:
+<a href="https://github.com/epokus/pylineament/releases">github.com/epokus/pylineament/releases</a>.</p>
+
 <h2>Troubleshooting</h2>
 <div class="tip"><b>"No line extracted"</b> under the preview means no cluster was large enough
 or no edge pixel passed the edge cut-off. Look at the <i>Edge cut-off</i> background: if it
